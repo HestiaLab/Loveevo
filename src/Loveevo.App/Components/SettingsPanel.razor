@@ -4,6 +4,8 @@
 @inject LoveevoState State
 @inject BackupService Backup
 @inject BrowserStore Store
+@inject MemoryDrafts Drafts
+@inject EditorDirtyRegistry Editors
 @inject DialogService Dialogs
 @inject IJSRuntime JS
 
@@ -11,78 +13,121 @@
     <header class="lv-panel-heading"><div><span class="lv-eyebrow">只属于你们</span><h2>备份与设置</h2></div><Icon Name="settings" Size="22" /></header>
 
     <section class="lv-settings-section">
-        <h3>关系资料</h3>
-        @if (State.Data.Preferences.PrivacyMode)
-        {
-            <p class="lv-muted">隐私模式已隐藏关系资料。退出隐私模式后可编辑。</p>
-        }
-        else
-        {
-            <label class="lv-field"><span>我的称呼</span><input @bind="_profile.PartnerOneName" maxlength="20" /></label>
-            <label class="lv-field"><span>对方的称呼</span><input @bind="_profile.PartnerTwoName" maxlength="20" /></label>
-            <label class="lv-field"><span>在一起的日子</span><input type="date" @bind="_profile.StartDate" max="@State.Today.ToString("yyyy-MM-dd")" /></label>
-            <button type="button" class="lv-button primary small" @onclick="SaveProfileAsync">保存资料</button>
-        }
-    </section>
-
-    <section class="lv-settings-section">
         <h3>外观与隐私</h3>
         <span class="lv-setting-label">主题</span>
-        <div class="lv-segmented theme-switch">
+        <div class="lv-segmented lv-theme-switch">
             <button type="button" class="@(State.Data.Preferences.Theme == "light" ? "active" : "")" @onclick='() => SetTheme("light")'><Icon Name="sun" Size="15" /> 浅色</button>
             <button type="button" class="@(State.Data.Preferences.Theme == "dark" ? "active" : "")" @onclick='() => SetTheme("dark")'><Icon Name="moon" Size="15" /> 深色</button>
             <button type="button" class="@(State.Data.Preferences.Theme == "system" ? "active" : "")" @onclick='() => SetTheme("system")'><Icon Name="monitor" Size="15" /> 系统</button>
         </div>
-        <label class="lv-toggle-row"><span><strong>隐私模式</strong><small>隐藏照片、标题、地点和回忆</small></span><input type="checkbox" checked="@State.Data.Preferences.PrivacyMode" @onchange="TogglePrivacy" /></label>
+        <label class="lv-toggle-row"><span><strong>隐私模式</strong><small>隐藏回忆和统计，暂停备份与删除操作。此功能不加密数据。</small></span><input type="checkbox" checked="@State.Data.Preferences.PrivacyMode" @onchange="TogglePrivacy" /></label>
     </section>
 
-    <section class="lv-settings-section">
-        <h3>完整备份</h3>
-        <p class="lv-muted">备份包含事件、照片、回收站、偏好和 Atlas 布局。请把 ZIP 文件保存在安全的位置。</p>
-        <div class="lv-button-stack">
-            <button type="button" class="lv-button primary" disabled="@_busy" @onclick="ExportAsync"><Icon Name="download" Size="17" /> 导出备份</button>
-            <label class="lv-button ghost file-button"><Icon Name="upload" Size="17" /> 导入备份<InputFile OnChange="ImportAsync" accept=".zip,application/zip" disabled="@_busy" /></label>
-        </div>
-        <label class="lv-checkbox-row"><input type="checkbox" @bind="_replaceAll" /> 导入时替换现有全部数据</label>
-        @if (!string.IsNullOrWhiteSpace(_status)) { <p class="lv-status" role="status">@_status</p> }
-    </section>
+    @if (State.Data.Preferences.PrivacyMode)
+    {
+        <PrivacyNotice Title="资料、备份和回收站已隐藏" />
+    }
+    else
+    {
+        <section class="lv-settings-section">
+            <h3>关系资料</h3>
+            <label class="lv-field"><span>我的称呼</span><input @bind="_profile.PartnerOneName" @bind:event="oninput" maxlength="20" /></label>
+            <label class="lv-field"><span>对方的称呼</span><input @bind="_profile.PartnerTwoName" @bind:event="oninput" maxlength="20" /></label>
+            <label class="lv-field"><span>在一起的日子</span><input type="date" @bind="_profile.StartDate" max="@State.Today.ToString("yyyy-MM-dd")" /></label>
+            @if (ProfileConflict)
+            {
+                <p class="lv-alert error" role="alert">其他页面已更新关系资料。已保留当前输入，载入最新资料将放弃本页修改。</p>
+                <button type="button" class="lv-button ghost small" @onclick="LoadProfile">载入最新资料</button>
+            }
+            else
+            {
+                <button type="button" class="lv-button primary small" @onclick="SaveProfileAsync">保存资料</button>
+                @if (_profileStatus is not null) { <p class="lv-muted" role="status">@_profileStatus</p> }
+            }
+        </section>
 
-    <section class="lv-settings-section">
-        <h3>回收站 <span class="lv-count-badge">@State.TrashedEvents.Count</span></h3>
-        @if (State.TrashedEvents.Count == 0)
-        {
-            <p class="lv-muted">回收站是空的。</p>
-        }
-        else
-        {
-            <div class="lv-trash-list">
-                @foreach (var item in State.TrashedEvents)
+        <section class="lv-settings-section">
+            <h3><Icon Name="download" Size="16" /> 完整备份</h3>
+            <p class="lv-muted">备份包含回忆、照片、回收站、偏好和工作台布局。普通 ZIP 未加密，压缩前后各限 256 MiB。</p>
+            @if (_usage is { QuotaBytes: > 0 })
+            {
+                <p class="lv-muted">本站已用 @MiB(_usage.UsageBytes) MiB · 浏览器配额剩余约 @MiB(_usage.QuotaBytes - _usage.UsageBytes) MiB</p>
+            }
+            else { <p class="lv-muted">浏览器暂未提供存储配额。</p> }
+            <p class="lv-muted">@BackupReminder</p>
+            <div class="lv-backup-size">
+                <div><strong>照片合计（含回收站）</strong><span>@PhotoMiB.ToString("0.##") MiB</span></div>
+                <progress max="256" value="@PhotoMiB.ToString(System.Globalization.CultureInfo.InvariantCulture)" aria-label="照片占完整备份上限的比例"></progress>
+                @if (PhotoMiB >= 204.8)
                 {
-                    <div class="lv-trash-item"><div><strong>@(State.Data.Preferences.PrivacyMode ? "回忆已隐藏" : item.Title)</strong><small>@item.OccurredOn.ToString("yyyy-MM-dd")</small></div><div class="lv-trash-actions"><button type="button" aria-label="恢复" title="恢复" @onclick="() => State.RestoreAsync(item.Id)"><Icon Name="restore" Size="15" /></button><button type="button" aria-label="永久删除" title="永久删除" class="danger" @onclick="() => DeleteForeverAsync(item.Id)"><Icon Name="trash" Size="15" /></button></div></div>
+                    <p role="alert">照片已占备份上限的 80% 以上。另需预留文字和布局空间，请尽早备份。</p>
                 }
             </div>
-            <button type="button" class="lv-button ghost small danger" @onclick="EmptyTrashAsync">清空回收站</button>
-        }
-    </section>
+            <p class="lv-muted">默认仅添加缺少的阶段和回忆，跳过相同 ID 的记录，保留本机资料、偏好和布局。完整恢复请选择替换全部数据。</p>
+            <label class="lv-checkbox-row"><input type="checkbox" @bind="_includeDrafts" disabled="@_busy" /> 导出时包含本机草稿（@_draftCount）</label>
+            <label class="lv-checkbox-row"><input type="checkbox" @bind="_encrypted" @bind:after="ClearPasswords" disabled="@_busy" /> 密码保护（.loveevo）</label>
+            @if (_encrypted)
+            {
+                <label class="lv-field"><span>备份密码</span><input type="password" autocomplete="off" @bind="_password" @bind:event="oninput" disabled="@_busy" maxlength="256" /></label>
+                <label class="lv-field"><span>再次输入密码（仅导出需要）</span><input type="password" autocomplete="new-password" @bind="_repeat" @bind:event="oninput" disabled="@_busy" maxlength="256" /></label>
+                <p class="lv-muted">至少 10 个字符。密码仅用于本次操作，遗忘后无法找回。导入加密文件前请先填写密码。</p>
+            }
+            <div class="lv-button-stack">
+                <button type="button" class="lv-button primary" disabled="@_busy" @onclick="ExportAsync"><Icon Name="download" Size="17" /> 导出备份</button>
+                <label class="lv-button ghost lv-file-button"><Icon Name="upload" Size="17" /> 导入备份<InputFile @key="_picker" OnChange="ImportAsync" accept=".zip,.loveevo,application/zip" disabled="@_busy" /></label>
+            </div>
+            <label class="lv-checkbox-row"><input type="checkbox" @bind="_replaceAll" disabled="@_busy" /> 导入时替换现有全部数据</label>
+            @if (!string.IsNullOrWhiteSpace(_status)) { <p class="lv-status" role="status">@_status</p> }
+        </section>
 
-    <section class="lv-settings-section">
-        <h3>工作区</h3>
-        <button type="button" class="lv-button ghost" @onclick="OnResetLayout"><Icon Name="restore" Size="16" /> 重置 Atlas 布局</button>
-    </section>
+        <section class="lv-settings-section">
+            <h3><Icon Name="restore" Size="16" /> 回收站 <span class="lv-count-badge">@State.TrashedEvents.Count</span></h3>
+            @if (_trashStatus is not null) { <p class="lv-muted" role="status">@_trashStatus</p> }
+            @if (State.TrashedEvents.Count == 0)
+            {
+                <p class="lv-muted">回收站是空的。</p>
+            }
+            else
+            {
+                <div class="lv-trash-list">
+                    @foreach (var item in State.TrashedEvents)
+                    {
+                        <div class="lv-trash-item" @key="item.Id">
+                            <div><strong>@item.Title</strong><small>@item.OccurredOn.ToString("yyyy-MM-dd")</small></div>
+                            <div class="lv-trash-actions">
+                                <button type="button" aria-label="恢复 @item.Title" title="恢复" @onclick="() => RestoreAsync(item)"><Icon Name="restore" Size="15" /></button>
+                                <button type="button" aria-label="永久删除 @item.Title" title="永久删除" class="danger" @onclick="() => DeleteForeverAsync(item)"><Icon Name="trash" Size="15" /></button>
+                            </div>
+                        </div>
+                    }
+                </div>
+                <button type="button" class="lv-button ghost small danger" @onclick="EmptyTrashAsync">清空回收站</button>
+            }
+        </section>
 
-    <section class="lv-settings-section danger-zone">
-        <h3>清除全部本地数据</h3>
-        <p class="lv-muted">此操作不可恢复。建议先导出完整备份。</p>
-        @if (_clearOpen)
+        @if (OnResetLayout.HasDelegate)
         {
-            <label class="lv-field"><span>请输入“删除全部”以确认</span><input @bind="_clearText" @bind:event="oninput" /></label>
-            <div class="lv-button-stack"><button type="button" class="lv-button danger-solid" disabled="@(_clearText != "删除全部")" @onclick="ClearAllAsync">确认清除全部数据</button><button type="button" class="lv-button ghost" @onclick="() => _clearOpen = false">取消</button></div>
+            <section class="lv-settings-section">
+                <h3>工作区</h3>
+                <button type="button" class="lv-button ghost" @onclick="OnResetLayout"><Icon Name="restore" Size="16" /> 重置 Atlas 布局</button>
+            </section>
         }
-        else
-        {
-            <button type="button" class="lv-button ghost danger" @onclick="() => _clearOpen = true"><Icon Name="trash" Size="16" /> 清除全部数据</button>
-        }
-    </section>
+
+        <section class="lv-settings-section lv-danger-zone">
+            <h3><Icon Name="trash" Size="16" /> 清除全部本地数据</h3>
+            <p class="lv-muted">这会同时清除 @_draftCount 份草稿，无法撤销。请先保存草稿并导出完整备份。</p>
+            @if (_clearError is not null) { <p role="alert" class="lv-alert error">@_clearError</p> }
+            @if (_clearOpen)
+            {
+                <label class="lv-field"><span>请输入“删除全部”以确认</span><input @bind="_clearText" @bind:event="oninput" /></label>
+                <div class="lv-button-stack"><button type="button" class="lv-button danger-solid" disabled="@(_clearText != "删除全部")" @onclick="ClearAllAsync">确认清除全部数据</button><button type="button" class="lv-button ghost" @onclick="() => _clearOpen = false">取消</button></div>
+            }
+            else
+            {
+                <button type="button" class="lv-button ghost danger" @onclick="OpenClear"><Icon Name="trash" Size="16" /> 清除全部数据</button>
+            }
+        </section>
+    }
 </div>
 
 @code {
@@ -90,108 +135,230 @@
     [Parameter] public EventCallback OnLayoutRestored { get; set; }
 
     private RelationshipProfile _profile = new();
+    private RelationshipProfile _original = new();
+    private string? _profileStatus;
+    private string? _trashStatus;
+    private bool _disposed;
+    private int _picker;
+    private long _clearRevision;
+    private string? _clearError;
+    private bool ProfileConflict => !LoveevoState.SameProfile(_original, State.Data.Profile);
+    private double PhotoMiB => State.Data.Events.SelectMany(item => item.Photos).Sum(photo => photo.SizeBytes) / 1048576d;
     private bool _replaceAll;
     private bool _busy;
     private bool _clearOpen;
     private string _clearText = string.Empty;
     private string _status = string.Empty;
-    private IJSObjectReference? _module;
+    private StorageUsage? _usage;
+    private DateTimeOffset? _lastExport;
+    private int _draftCount;
+    private bool _includeDrafts;
+    private bool _encrypted;
+    private string _password = "", _repeat = "";
+    private Dictionary<string, string> _versions = [];
+    private Dictionary<string, string> _clearVersions = [];
+    private void ClearPasswords() => _password = _repeat = "";
+    private static string MiB(long bytes) => (Math.Max(0, bytes) / 1048576d).ToString("0.##");
+    private string BackupReminder
+    {
+        get
+        {
+            if (_lastExport is not { } last) return "尚无导出记录，建议定期备份并核对下载文件。";
+            var count = State.Data.Events.Count(e => e.UpdatedAt > last);
+            var reminder = count >= 5 || DateTimeOffset.UtcNow - last >= TimeSpan.FromDays(7) ? "，建议重新备份" : "";
+            return $"上次请求导出 {last.ToLocalTime():M/d HH:mm} · 此后新增或修改 {count} 条{reminder}";
+        }
+    }
+
+    private void RefreshUsage() => _ = InvokeAsync(async () =>
+    {
+        if (State.Data.Preferences.PrivacyMode || _disposed) return;
+        try
+        {
+            _draftCount = (await Drafts.ListAsync()).Length;
+            _usage = await Store.GetStorageUsageAsync();
+            _lastExport = await JS.InvokeAsync<DateTimeOffset?>("loveevo.backupTime");
+            if (!_disposed) StateHasChanged();
+        }
+        catch (JSException) { _usage = null; }
+    });
 
     protected override void OnInitialized()
     {
-        _profile = System.Text.Json.JsonSerializer.Deserialize<RelationshipProfile>(System.Text.Json.JsonSerializer.Serialize(State.Data.Profile))!;
+        LoadProfile();
         State.Changed += OnStateChanged;
+        Store.DraftsChanged += RefreshUsage;
+        RefreshUsage();
     }
 
-    public void Dispose() => State.Changed -= OnStateChanged;
+    private void LoadProfile()
+    {
+        _original = State.Data.Profile;
+        _profile = new RelationshipProfile
+        {
+            PartnerOneName = _original.PartnerOneName,
+            PartnerTwoName = _original.PartnerTwoName,
+            StartDate = _original.StartDate
+        };
+        _profileStatus = null;
+    }
 
-    private void OnStateChanged() => InvokeAsync(StateHasChanged);
+    public void Dispose()
+    {
+        _disposed = true;
+        State.Changed -= OnStateChanged;
+        Store.DraftsChanged -= RefreshUsage;
+    }
+
+    private void OnStateChanged()
+    {
+        if (ProfileConflict && LoveevoState.SameProfile(_original, _profile)) LoadProfile();
+        if (State.Data.Preferences.PrivacyMode)
+        {
+            ClearPasswords();
+            _clearOpen = _replaceAll = false;
+            _clearText = _status = "";
+            _trashStatus = _clearError = null;
+        }
+        RefreshUsage();
+        _ = InvokeAsync(StateHasChanged);
+    }
 
     private async Task SaveProfileAsync()
     {
-        try { await State.SaveProfileAsync(_profile); _status = "关系资料已保存。"; }
-        catch (Exception ex) { _status = ex.Message; }
+        try
+        {
+            await State.SaveProfileAsync(_profile, _original);
+            LoadProfile();
+            _profileStatus = "关系资料已保存。";
+        }
+        catch (Exception ex) { _profileStatus = ex.Message; await State.ReloadAsync(); }
     }
 
-    private async Task SetTheme(string theme)
-    {
-        var preferences = System.Text.Json.JsonSerializer.Deserialize<AppPreferences>(System.Text.Json.JsonSerializer.Serialize(State.Data.Preferences))!;
-        preferences.Theme = theme;
-        await State.SavePreferencesAsync(preferences);
-        _module ??= await JS.InvokeAsync<IJSObjectReference>("getLoveevo");
-        await _module.InvokeVoidAsync("setTheme", theme);
-    }
+    private Task SetTheme(string theme) => State.SetThemeAsync(theme);
+    private Task TogglePrivacy(ChangeEventArgs args) => State.SetPrivacyAsync(args.Value is true);
 
-    private async Task TogglePrivacy(ChangeEventArgs args)
+    private async Task DownloadAsync(bool safety = false)
     {
-        var preferences = System.Text.Json.JsonSerializer.Deserialize<AppPreferences>(System.Text.Json.JsonSerializer.Serialize(State.Data.Preferences))!;
-        preferences.PrivacyMode = args.Value is bool value && value;
-        await State.SavePreferencesAsync(preferences);
+        var password = _encrypted ? _password : null;
+        if (_encrypted && (_password.Trim().Length < 10 || (!safety && _repeat != _password)))
+            throw new InvalidOperationException("密码至少 10 个字符，导出时两次输入需一致。");
+        var drafts = safety || _includeDrafts ? await Drafts.SnapshotAsync() : null;
+        var backup = await Backup.ExportAsync(drafts: drafts);
+        if (password is not null)
+        {
+            backup.Data = await JS.InvokeAsync<byte[]>("loveevo.protectBackup", backup.Data, password, false);
+            backup.FileName = Path.ChangeExtension(backup.FileName, ".loveevo");
+        }
+        if (_disposed || State.Data.Preferences.PrivacyMode) throw new OperationCanceledException();
+        if (safety) backup.FileName = backup.FileName.Replace("loveevo-backup-", "loveevo-safety-");
+        await JS.InvokeVoidAsync("loveevo.downloadFile", backup.Data, backup.FileName,
+            password is null ? "application/zip" : "application/octet-stream");
     }
 
     private async Task ExportAsync()
     {
         _busy = true;
+        _status = "正在生成完整备份…";
         try
         {
-            var result = await Backup.ExportAsync();
-            _module ??= await JS.InvokeAsync<IJSObjectReference>("getLoveevo");
-            await _module.InvokeVoidAsync("downloadFile", Convert.ToBase64String(result.Data), result.FileName, "application/zip");
-            _status = "完整备份已导出。";
+            var started = DateTimeOffset.UtcNow;
+            await DownloadAsync();
+            _status = "已请求下载完整备份，请检查浏览器下载记录。";
+            try { _lastExport = await JS.InvokeAsync<DateTimeOffset>("loveevo.backupTime", started); }
+            catch (JSException) { _status += "本机未能记录导出时间。"; }
         }
-        catch (Exception ex) { _status = $"导出失败：{ex.Message}"; }
-        finally { _busy = false; }
+        catch (OperationCanceledException) { _status = ""; }
+        catch (Exception ex) { _status = $"导出失败，{ex.Message}"; }
+        finally { _busy = false; ClearPasswords(); }
     }
 
+    private async Task<bool> ConfirmImportAsync(BackupPreview preview)
+    {
+        if (_disposed || State.Data.Preferences.PrivacyMode) return false;
+        var detail = preview.ReplaceAll
+            ? $"本机 {preview.LocalEvents} 条回忆、{preview.LocalPhotos} 张照片将被替换为备份中的 {preview.Events} 条回忆、{preview.Photos} 张照片。资料、偏好和工作台布局也会替换，本机 {_versions.Count} 份草稿将替换为 {preview.Drafts} 份。"
+            : $"新增 {preview.Events} 条回忆、{preview.Photos} 张照片和 {preview.Stages} 个阶段。跳过 {preview.SkippedEvents} 条已有回忆，本机资料和布局保持不变。合并不导入草稿（{preview.Drafts} 份）。";
+        detail += $"\n{(preview.ReplaceAll ? "替换后共" : "新增")} {preview.SpecialDates} 个自定义日期。\n导入后回收站共 {preview.ResultTrashCount} 条。\n继续后先下载含草稿的{(_encrypted ? "加密" : "未加密")}安全副本。";
+        var confirmed = await Dialogs.ConfirmAsync(preview.ReplaceAll ? "确认替换全部数据" : "确认合并备份", detail,
+            preview.ReplaceAll ? "替换全部数据" : "确认导入", destructive: preview.ReplaceAll);
+        if (!confirmed || _disposed || State.Data.Preferences.PrivacyMode) return false;
+        if (State.Data.Revision != _previewRevision) throw new ConcurrencyConflictException();
+        await DownloadAsync(safety: true);
+        if (preview.ReplaceAll && !await Dialogs.ConfirmAsync("核对安全副本",
+            "请先确认下载记录中有以 loveevo-safety- 开头的安全副本。若下载失败或被拦截，请取消替换。", "已核对，继续替换", true)) return false;
+        return !_disposed && !State.Data.Preferences.PrivacyMode;
+    }
+
+    private long _previewRevision;
     private async Task ImportAsync(InputFileChangeEventArgs args)
     {
+        if (_busy) return;
         var file = args.File;
-        if (file is null) return;
+        var replaceAll = _replaceAll;
         _busy = true;
-        _status = string.Empty;
+        _status = "正在校验备份…";
         try
         {
-            if (_replaceAll)
-            {
-                var confirmed = await Dialogs.ConfirmAsync("替换全部数据", "导入将替换当前全部事件、照片和设置。此操作前仍会自动导出一份当前备份。", "继续导入", destructive: true);
-                if (!confirmed) return;
-            }
-            var safety = await Backup.ExportAsync();
-            _module ??= await JS.InvokeAsync<IJSObjectReference>("getLoveevo");
-            await _module.InvokeVoidAsync("downloadFile", Convert.ToBase64String(safety.Data), safety.FileName, "application/zip");
-            await using var stream = file.OpenReadStream(256L * 1024 * 1024);
+            if (replaceAll && !await Editors.CanLeaveAsync(CancellationToken.None)) throw new OperationCanceledException();
+            await using var stream = file.OpenReadStream(BackupService.MaxArchiveBytes + 48);
             using var buffer = new MemoryStream();
             await stream.CopyToAsync(buffer);
-            var summary = await Backup.ImportAsync(buffer.ToArray(), _replaceAll);
+            var bytes = buffer.ToArray();
+            if (bytes.Length < 2 || bytes[0] != 'P' || bytes[1] != 'K')
+                bytes = await JS.InvokeAsync<byte[]>("loveevo.protectBackup", bytes, _encrypted ? _password : "", true);
+            _previewRevision = State.Data.Revision;
+            _versions = (await Drafts.ListAsync()).ToDictionary(d => d.Id, d => d.Version);
+            var summary = await Backup.ImportAsync(bytes, replaceAll, confirm: ConfirmImportAsync, expectedDrafts: _versions);
             await State.ReloadAsync();
-            _status = $"导入完成：{summary.EventCount} 条事件，{summary.PhotoCount} 张照片。导入前的备份已自动下载。";
-            await OnLayoutRestored.InvokeAsync();
+            _status = $"已导入 {summary.EventCount} 条回忆和 {summary.PhotoCount} 张照片，跳过 {summary.SkippedEventCount} 条已有回忆。已请求下载导入前的备份。";
+            if (summary.ReplacedExistingData) { LoadProfile(); await OnLayoutRestored.InvokeAsync(); }
         }
-        catch (Exception ex) { _status = $"导入失败：{ex.Message}"; }
-        finally { _busy = false; }
+        catch (OperationCanceledException) { _status = "已取消导入，本机数据未更改。"; }
+        catch (ConcurrencyConflictException) { _status = "本机数据已更改，导入已停止。请重新选择文件并核对预览。"; await State.ReloadAsync(); }
+        catch (JSException ex) { _status = $"导入失败，{ex.Message.Split('\n')[0]}"; }
+        catch (Exception ex) { _status = $"导入失败，{ex.Message}"; }
+        finally { ClearPasswords(); _busy = false; _replaceAll = false; _picker++; }
     }
 
-    private async Task DeleteForeverAsync(string eventId)
+    private async Task ChangeTrashAsync(Func<Task> action, string message)
     {
-        var item = State.Data.Events.FirstOrDefault(candidate => candidate.Id == eventId);
-        if (item is null) return;
-        var label = State.Data.Preferences.PrivacyMode ? "这条回忆" : item.Title;
-        var confirmed = await Dialogs.ConfirmAsync("永久删除", $"确定永久删除“{label}”及其照片吗？此操作无法恢复。", "永久删除", destructive: true);
-        if (confirmed) await State.DeleteForeverAsync(eventId);
+        try { await action(); _trashStatus = message; }
+        catch (Exception ex) { _trashStatus = ex.Message; await State.ReloadAsync(); }
+    }
+
+    private Task RestoreAsync(RelationshipEvent item) =>
+        ChangeTrashAsync(() => State.RestoreAsync(item.Id, item.UpdatedAt), "已恢复到时间线。");
+
+    private async Task DeleteForeverAsync(RelationshipEvent item)
+    {
+        var confirmed = await Dialogs.ConfirmAsync("永久删除", $"确定永久删除“{item.Title}”及其照片吗？此操作无法恢复。", "永久删除", destructive: true);
+        if (confirmed) await ChangeTrashAsync(() => State.DeleteForeverAsync(item.Id, item.UpdatedAt), "已永久删除。");
     }
 
     private async Task EmptyTrashAsync()
     {
-        var confirmed = await Dialogs.ConfirmAsync("清空回收站", "回收站中的所有事件和照片将被永久删除。", "清空回收站", destructive: true);
-        if (confirmed) await State.EmptyTrashAsync();
+        var items = State.TrashedEvents;
+        var confirmed = await Dialogs.ConfirmAsync("清空回收站", $"当前 {items.Count} 条回忆和相关照片将被永久删除。", "清空回收站", destructive: true);
+        if (confirmed) await ChangeTrashAsync(() => State.EmptyTrashAsync(items), $"已永久删除 {items.Count} 条回忆。");
+    }
+
+    private async Task OpenClear()
+    {
+        try { _clearVersions = (await Drafts.ListAsync()).ToDictionary(d => d.Id, d => d.Version); }
+        catch (JSException) { _clearError = "无法核对本机草稿，已停止清除。"; return; }
+        _draftCount = _clearVersions.Count;
+        _clearRevision = State.Data.Revision;
+        _clearError = null;
+        _clearText = "";
+        _clearOpen = true;
     }
 
     private async Task ClearAllAsync()
     {
-        if (_clearText != "删除全部") return;
-        await State.ClearAllAsync();
-        _clearText = string.Empty;
-        _clearOpen = false;
-        _status = "全部本地数据已清除。";
+        if (_clearText != "删除全部" || !await Editors.CanLeaveAsync(CancellationToken.None)) return;
+        try { await State.ClearAllAsync(_clearRevision, _clearVersions); }
+        catch (Exception ex) { _clearError = ex.Message; await State.ReloadAsync(); }
+        finally { _clearText = ""; _clearOpen = false; }
     }
 }

@@ -17,9 +17,11 @@ public sealed class BrowserStore : ILoveevoStore, IAsyncDisposable
     {
         _js = js;
         _callback.Changed += () => DataChanged?.Invoke();
+        _callback.DraftsChanged += () => DraftsChanged?.Invoke();
     }
 
     public event Action? DataChanged;
+    public event Action? DraftsChanged;
 
     private async ValueTask<IJSObjectReference> GetModuleAsync() =>
         _module ??= await _js.InvokeAsync<IJSObjectReference>("getLoveevo");
@@ -28,10 +30,8 @@ public sealed class BrowserStore : ILoveevoStore, IAsyncDisposable
     {
         var module = await GetModuleAsync();
         var data = await module.InvokeAsync<LoveevoData>("loadData", cancellationToken);
-        if (data is not null) return data;
-        data = new LoveevoData();
-        await CommitAsync(data, cancellationToken: cancellationToken);
-        return data;
+        // An empty database starts at revision zero. Never write defaults during a read.
+        return data ?? new LoveevoData();
     }
 
     public async Task CommitAsync(
@@ -41,6 +41,8 @@ public sealed class BrowserStore : ILoveevoStore, IAsyncDisposable
         bool replaceAll = false,
         long? expectedRevision = null,
         string? layoutToSave = null,
+        DraftCheckpoint? draft = null,
+        DraftRestore? restore = null,
         CancellationToken cancellationToken = default)
     {
         var module = await GetModuleAsync();
@@ -51,9 +53,11 @@ public sealed class BrowserStore : ILoveevoStore, IAsyncDisposable
             data = Convert.ToBase64String(item.Data)
         }).ToArray();
         var deletes = photosToDelete?.ToArray() ?? [];
-        var result = await module.InvokeAsync<string>("commitData", cancellationToken, data, puts, deletes, replaceAll, expectedRevision, layoutToSave);
-        if (result == "conflict") throw new ConcurrencyConflictException();
-        data.Revision = (expectedRevision ?? data.Revision) + 1;
+        var result = await module.InvokeAsync<JsonElement>("commitData", cancellationToken, data, puts, deletes, replaceAll, expectedRevision, layoutToSave, draft, restore);
+        if (result.ValueKind == JsonValueKind.String && result.GetString() == "conflict") throw new ConcurrencyConflictException();
+        if (result.ValueKind == JsonValueKind.String && result.GetString() == "draft-conflict")
+            throw new InvalidOperationException("草稿或本机数据已在其他页面更改，请返回时间线检查最新内容。");
+        data.Revision = result.GetInt64();
     }
 
     public async Task<byte[]?> GetPhotoBytesAsync(string photoId, CancellationToken cancellationToken = default)
@@ -87,12 +91,6 @@ public sealed class BrowserStore : ILoveevoStore, IAsyncDisposable
         await module.InvokeVoidAsync("saveLayout", cancellationToken, xml);
     }
 
-    public async Task ClearAsync(CancellationToken cancellationToken = default)
-    {
-        var module = await GetModuleAsync();
-        await module.InvokeVoidAsync("clearAll", cancellationToken);
-    }
-
     public async Task StartListeningAsync()
     {
         var module = await GetModuleAsync();
@@ -114,6 +112,14 @@ public sealed class StoreSyncCallback
 {
     public event Action? Changed;
 
+    public event Action? DraftsChanged;
+
     [JSInvokable]
-    public void OnDataChanged(JsonElement payload) => Changed?.Invoke();
+    public void OnDataChanged(JsonElement payload)
+    {
+        if (payload.TryGetProperty("type", out var type) && type.GetString() == "draft-changed")
+            DraftsChanged?.Invoke();
+        else
+            Changed?.Invoke();
+    }
 }

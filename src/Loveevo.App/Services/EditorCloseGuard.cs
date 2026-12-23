@@ -5,44 +5,34 @@ namespace Loveevo.App.Services;
 
 public sealed class EditorDirtyRegistry
 {
-    private readonly Dictionary<string, EditorRegistration> _editors = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Func<Task<bool>>> _editors = new(StringComparer.Ordinal);
 
-    public void Register(string itemId, Func<bool> isDirty, Func<Task<bool>> save)
-    {
-        _editors[itemId] = new EditorRegistration(isDirty, save);
-    }
+    public void Register(string itemId, Func<Task<bool>> canClose) => _editors[itemId] = canClose;
 
     public void Unregister(string itemId) => _editors.Remove(itemId);
 
-    public bool IsDirty(string itemId) => _editors.TryGetValue(itemId, out var editor) && editor.IsDirty();
+    public Task<bool> CanCloseAsync(string itemId) =>
+        _editors.TryGetValue(itemId, out var canClose) ? canClose() : Task.FromResult(true);
 
-    public Task<bool> SaveAsync(string itemId) =>
-        _editors.TryGetValue(itemId, out var editor) ? editor.Save() : Task.FromResult(true);
-
-    private sealed record EditorRegistration(Func<bool> IsDirty, Func<Task<bool>> Save);
+    public async Task<bool> CanLeaveAsync(CancellationToken cancellationToken)
+    {
+        // Ask one editor at a time because all tabs share the same dialog.
+        foreach (var id in _editors.Keys.ToArray())
+        {
+            if (cancellationToken.IsCancellationRequested || !await CanCloseAsync(id)) return false;
+        }
+        return true;
+    }
 }
 
-public sealed class EditorCloseGuardResolver(EditorDirtyRegistry registry, DialogService dialogs) : IDockItemCloseGuardResolver
+public sealed class EditorCloseGuardResolver(EditorDirtyRegistry registry) : IDockItemCloseGuardResolver
 {
     public IDockItemCloseGuard? Resolve(DockItem item) =>
-        item.Content.Kind == "loveevo-event-editor" ? new EditorCloseGuard(registry, dialogs, item.Id.Value) : null;
+        item.Content.Kind == "loveevo-event-editor" ? new EditorCloseGuard(registry, item.Id.Value) : null;
 }
 
-public sealed class EditorCloseGuard(
-    EditorDirtyRegistry registry,
-    DialogService dialogs,
-    string itemId) : IDockItemCloseGuard
+public sealed class EditorCloseGuard(EditorDirtyRegistry registry, string itemId) : IDockItemCloseGuard
 {
-    public async ValueTask<bool> CanCloseAsync(DockItemCloseContext context, CancellationToken cancellationToken)
-    {
-        if (!registry.IsDirty(itemId)) return true;
-        var decision = await dialogs.RequestCloseDecisionAsync("未保存的修改");
-        return decision switch
-        {
-            CloseDecision.Cancel => false,
-            CloseDecision.Discard => true,
-            CloseDecision.Save => await registry.SaveAsync(itemId),
-            _ => false
-        };
-    }
+    public ValueTask<bool> CanCloseAsync(DockItemCloseContext context, CancellationToken cancellationToken) =>
+        new(registry.CanCloseAsync(itemId));
 }

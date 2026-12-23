@@ -28,7 +28,7 @@
                 <ChildContent Context="content"><FilterPanel /></ChildContent>
             </AtlasContentRoute>
             <AtlasContentRoute Kind="loveevo-overview">
-                <ChildContent Context="content"><div class="lv-document-page"><OverviewPanel /></div></ChildContent>
+                <ChildContent Context="content"><div class="lv-document-page" role="region" aria-label="统计图表与存储" tabindex="0"><OverviewPanel /></div></ChildContent>
             </AtlasContentRoute>
             <AtlasContentRoute Kind="loveevo-settings">
                 <ChildContent Context="content"><div class="lv-document-page"><SettingsPanel OnResetLayout="ResetLayoutAsync" OnLayoutRestored="ReloadLayoutAsync" /></div></ChildContent>
@@ -64,7 +64,7 @@
         await CreateWorkspaceAsync(restore: true);
         var eventId = GetQueryParameter("event");
         if (!string.IsNullOrWhiteSpace(eventId)) await OpenDetailAsync(eventId);
-        else if (GetQueryParameter("new") == "1") await OpenEditorAsync(null);
+        else if (GetQueryParameter("settings") == "1") await OpenSettingsAsync();
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -84,7 +84,7 @@
 
         var result = Factory.Create(
             LoveevoWorkspaceDefinition.Create(),
-            new AtlasWorkspaceOptions(closeGuardResolver: new EditorCloseGuardResolver(DirtyRegistry, Dialogs)));
+            new AtlasWorkspaceOptions(closeGuardResolver: new EditorCloseGuardResolver(DirtyRegistry)));
         if (!result.Succeeded || result.Value is null) return;
         _workspace = result.Value;
         _workspace.Changed += OnWorkspaceChanged;
@@ -156,10 +156,7 @@
 
     private RenderFragment TopToolbar => @<header class="lv-topbar">
         <div class="lv-brand"><span class="lv-brand-mark"><Icon Name="heart" Size="18" /></span><strong>@Text["AppName"]</strong><span>@Text["AppTagline"]</span></div>
-        <nav class="lv-page-nav" aria-label="主导航">
-            <NavLink href="/" Match="NavLinkMatch.All"><Icon Name="heart" Size="15" /> 时间线</NavLink>
-            <NavLink href="/workspace" class="active"><Icon Name="layers" Size="15" /> 工作台</NavLink>
-        </nav>
+        <BookNavigation />
         <div class="lv-topbar-actions">
             <button type="button" class="lv-button ghost small" @onclick="OpenOverviewAsync"><Icon Name="chart" Size="15" /> 关系总览</button>
             <button type="button" class="lv-button ghost small" @onclick="OpenSettingsAsync"><Icon Name="settings" Size="15" /> 备份与设置</button>
@@ -169,7 +166,14 @@
 
     private RenderFragment StatusBar => @<footer class="lv-statusbar">
         <span><span class="lv-status-dot"></span> @Text["DataLocalOnly"]</span>
-        <span>@State.VisibleEvents.Count 条回忆 · @State.Data.Events.SelectMany(item => item.Photos).Count() 张照片</span>
+        @if (State.Data.Preferences.PrivacyMode)
+        {
+            <span>隐私模式已开启</span>
+        }
+        else
+        {
+            <span>@State.VisibleEvents.Count 条回忆 · @State.VisibleEvents.Sum(item => item.Photos.Count) 张照片</span>
+        }
     </footer>;
 
     private Task OpenOverviewAsync() => OpenFixedDocumentAsync(LoveevoWorkspaceDefinition.OverviewItemId);
@@ -221,7 +225,7 @@
     private async Task ResetLayoutAsync()
     {
         var confirmed = await Dialogs.ConfirmAsync("重置布局", "将恢复默认的两栏工作台布局。当前事件和照片不会受影响。", "重置布局");
-        if (!confirmed) return;
+        if (!confirmed || !await DirtyRegistry.CanLeaveAsync(CancellationToken.None)) return;
         await CreateWorkspaceAsync(restore: false);
         await PersistLayoutAsync();
     }
@@ -244,12 +248,7 @@
         return null;
     }
 
-    private async Task TogglePrivacyAsync()
-    {
-        var preferences = System.Text.Json.JsonSerializer.Deserialize<AppPreferences>(System.Text.Json.JsonSerializer.Serialize(State.Data.Preferences))!;
-        preferences.PrivacyMode = !preferences.PrivacyMode;
-        await State.SavePreferencesAsync(preferences);
-    }
+    private Task TogglePrivacyAsync() => State.SetPrivacyAsync(!State.Data.Preferences.PrivacyMode);
 
     public async ValueTask DisposeAsync()
     {

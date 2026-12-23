@@ -4,7 +4,11 @@
 @using Microsoft.AspNetCore.Components.Forms
 @implements IDisposable
 @inject LoveevoState State
+@inject TimelineFilterState Filters
 @inject ImageService Images
+@inject BrowserStore Store
+@inject MemoryDrafts Drafts
+@using Loveevo.Core.Services
 @inject EditorDirtyRegistry DirtyRegistry
 @inject BeforeUnloadGuard BeforeUnload
 @inject DialogService DialogService
@@ -17,7 +21,22 @@
             <Icon Name="lock" Size="34" />
             <h1>隐私模式已开启</h1>
             <p>编辑内容已隐藏。退出隐私模式后才能查看和修改这条回忆。</p>
+            <button type="button" class="lv-button ghost" @onclick="CloseAsync">关闭</button>
             <button type="button" class="lv-button primary" @onclick="ExitPrivacyAsync">退出隐私模式</button>
+        </div>
+    }
+    else if (_loadingDraft || _draftError is not null)
+    {
+        <div class="lv-empty-state">
+            @if (_draftError is not null)
+            {
+                <p role="alert">@_draftError</p>
+                <button type="button" class="lv-button ghost" @onclick="CloseAsync">返回时间线</button>
+            }
+            else
+            {
+                <p role="status">正在读取本机草稿…</p>
+            }
         </div>
     }
     else
@@ -29,11 +48,19 @@
                 <h1>@(_isNew ? "记录这一刻" : _item.Title)</h1>
             </div>
             <div class="lv-editor-header-actions">
-                <button type="button" class="lv-button ghost" @onclick="CloseAsync"><Icon Name="close" Size="17" /> 关闭</button>
-                <button type="submit" class="lv-button primary" disabled="@_saving"><Icon Name="check" Size="17" /> @(_saving ? "保存中…" : "保存")</button>
+                <button type="button" class="lv-button ghost" disabled="@(_saving || _uploading)" @onclick="CloseAsync"><Icon Name="close" Size="17" /> 关闭</button>
+                <button type="submit" class="lv-button primary" disabled="@(_saving || _uploading)"><Icon Name="check" Size="17" /> @(_saving ? "保存中…" : "保存")</button>
             </div>
         </header>
 
+        @if (_draftMessage is not null)
+        {
+            <p class="lv-draft-message" role="status"><Icon Name="edit" Size="14" /> @_draftMessage</p>
+        }
+        @if (_conflict)
+        {
+            <button type="button" class="lv-button ghost" disabled="@(_saving || _uploading)" @onclick="SaveCopyAsync">另存为新回忆</button>
+        }
         @if (_errors.Count > 0)
         {
             <div class="lv-alert error" role="alert">
@@ -48,7 +75,7 @@
             <div class="lv-alert success" role="status">@_status</div>
         }
 
-        <div class="lv-editor-grid">
+        <fieldset class="lv-editor-grid" disabled="@_saving">
             <section class="lv-form-card">
                 <h2>基本信息</h2>
                 <label class="lv-field">
@@ -71,61 +98,77 @@
                     </label>
                 </div>
                 <label class="lv-field">
-                    <span>地点</span>
-                    <input @bind="_item.Location" @bind:event="oninput" @bind:after="MarkDirty" maxlength="100" placeholder="哪里发生了这一刻？" />
-                </label>
-                <label class="lv-field">
                     <span>回忆</span>
                     <textarea @bind="_item.Story" @bind:event="oninput" @bind:after="MarkDirty" rows="8" maxlength="5000" placeholder="写下当时的细节、对话和感受…"></textarea>
                     <small>@_item.Story.Length / 5000</small>
                 </label>
+                <label class="lv-annual-option">
+                    <input type="checkbox" @bind="_item.IsAnniversary" @bind:after="MarkDirty" />
+                    <span>每年纪念</span>
+                    <small>在纪念日页显示周年倒计时</small>
+                </label>
+                <label class="lv-field">
+                    <span>地点</span>
+                    <input @bind="_item.Location" @bind:event="oninput" @bind:after="MarkDirty" maxlength="100" placeholder="哪里发生了这一刻？" />
+                </label>
             </section>
 
             <aside class="lv-form-card">
-                <h2>当天的心情</h2>
-                <p class="lv-muted">可多选，仅用于回顾，不做关系评分。</p>
-                <div class="lv-mood-picker">
-                    @foreach (var mood in Moods)
+                <h2 class="lv-gallery-heading">照片相册 <span>@_item.Photos.Count / @LoveevoValidation.MaxPhotosPerEvent</span></h2>
+                <p class="lv-muted">单张不超过 10 MB，自动压缩并移除位置等元数据。</p>
+                <label class="lv-upload-zone @(_item.Photos.Count > 0 ? "compact" : "")">
+                    <Icon Name="camera" Size="22" />
+                    <span>@(AtCapacity ? "已达到照片上限" : _item.Photos.Count > 0 ? "继续添加照片" : "选择照片")</span>
+                    @if (_item.Photos.Count == 0)
                     {
-                        var selected = _item.MoodTags.Contains(mood);
-                        <button type="button" class="lv-mood-chip @(selected ? "selected" : "")" aria-pressed="@selected" @onclick="() => ToggleMood(mood)">
-                            <span>@MoodEmoji(mood)</span> @mood
-                        </button>
+                        <small>JPEG / PNG / WebP / GIF</small>
                     }
-                </div>
-
-                <h2 class="lv-section-title">照片相册</h2>
-                <p class="lv-muted">最多 9 张，单张不超过 10MB。上传后会自动压缩并移除位置等元数据。</p>
-                <label class="lv-upload-zone">
-                    <Icon Name="camera" Size="26" />
-                    <span>选择照片</span>
-                    <small>JPEG / PNG / WebP / GIF</small>
-                    <InputFile OnChange="UploadAsync" multiple accept="image/jpeg,image/png,image/webp,image/gif" disabled="@(_uploading || _item.Photos.Count + _uploads.Count >= 9)" />
+                    <InputFile @key="_filePicker" OnChange="UploadAsync" multiple accept="image/jpeg,image/png,image/webp,image/gif" disabled="@(_saving || _uploading || AtCapacity)" />
                 </label>
+                @if (_photoErrors.Count > 0)
+                {
+                    <div class="lv-alert error" role="alert">
+                        @foreach (var error in _photoErrors)
+                        {
+                            <div>@error</div>
+                        }
+                    </div>
+                }
                 @if (_uploading)
                 {
                     <p class="lv-upload-status" role="status">正在压缩照片…</p>
                 }
-                @if (_uploads.Count > 0)
+                @if (_item.Photos.Count > 0)
                 {
-                    <div class="lv-pending-photos">
-                        @foreach (var upload in _uploads)
+                    <PhotoGallery Photos="_item.Photos" Editable="true" Previews="_previews" Busy="@(_saving || _uploading)"
+                                  OnCover="SetCover" OnMove="MovePhoto" OnDelete="RemovePhoto" />
+                }
+                <details class="lv-extra">
+                    <summary>心情与收藏 · 已选 @(_item.MoodTags.Count + (_item.IsFavorite ? 1 : 0) + (_item.IsPinned ? 1 : 0)) 项</summary>
+                    <h2>当天的心情</h2>
+                    <p class="lv-muted">可多选，仅用于回顾，不做关系评分。</p>
+                    <div class="lv-mood-picker">
+                        @foreach (var mood in Moods)
                         {
-                            <div class="lv-pending-photo">
-                                <img src="@upload.PreviewUrl" alt="待保存照片" />
-                                <button type="button" aria-label="移除待保存照片" @onclick="() => RemoveUpload(upload)"><Icon Name="close" Size="14" /></button>
-                            </div>
+                            var selected = _item.MoodTags.Contains(mood);
+                            <button type="button" class="lv-mood-chip @(selected ? "selected" : "")" aria-pressed="@selected" @onclick="() => ToggleMood(mood)">
+                                <span>@MoodEmoji(mood)</span> @mood
+                            </button>
                         }
                     </div>
-                }
-                <PhotoGallery Photos="@_item.Photos" Editable="true" OnCover="SetCoverAsync" OnMove="MovePhotoAsync" OnDelete="RemovePhoto" />
+
+                    <label class="lv-checkbox-row"><input type="checkbox" @bind="_item.IsFavorite" @bind:after="MarkDirty" /> 收藏回忆</label>
+                    <label class="lv-checkbox-row"><input type="checkbox" @bind="_item.IsPinned" @bind:after="MarkDirty" /> 置顶到时间线</label>
+                </details>
             </aside>
-        </div>
+        </fieldset>
     </div>
     }
 </EditForm>
 
 @code {
+    [Parameter] public string? DraftId { get; set; }
+    [Parameter] public bool NewAnniversary { get; set; }
     [Parameter] public string? EventId { get; set; }
     [Parameter] public string WorkspaceItemId { get; set; } = string.Empty;
     [Parameter] public EventCallback<string> OnSaved { get; set; }
@@ -133,74 +176,182 @@
 
     private static readonly string[] Moods = ["甜蜜", "安心", "心动", "紧张", "平淡", "幸福"];
     private RelationshipEvent _item = new();
-    private readonly List<PendingUpload> _uploads = [];
+    private readonly Dictionary<string, PhotoUpload> _uploads = [];
+    private readonly Dictionary<string, string> _previews = [];
+    private int _filePicker;
+    private bool AtCapacity => _item.Photos.Count >= LoveevoValidation.MaxPhotosPerEvent;
     private readonly List<ValidationIssue> _errors = [];
+    private readonly List<string> _photoErrors = [];
     private bool _isNew;
     private bool _saving;
+    private bool _conflict;
     private bool _uploading;
     private bool _dirty;
     private string _status = string.Empty;
 
-    protected override void OnInitialized()
+    private DraftCheckpoint _checkpoint = null!;
+    private readonly SemaphoreSlim _draftGate = new(1, 1);
+    private CancellationTokenSource? _draftDelay;
+    private int _photoRevision;
+    private int _storedPhotoRevision;
+    private bool _disposed;
+    private bool _loadingDraft;
+    private string? _draftMessage;
+    private string? _draftError;
+
+    protected override async Task OnInitializedAsync()
     {
+        _checkpoint = new(Guid.NewGuid().ToString("N"), null, State.Data.Revision);
+        DirtyRegistry.Register(WorkspaceItemId, CanLeaveAsync);
+        if (DraftId is not null)
+        {
+            _loadingDraft = true;
+            try
+            {
+                var draft = await Drafts.ReadAsync(DraftId);
+                if (_disposed) return;
+                if (draft is null)
+                {
+                    _draftError = "草稿已保存或移除。";
+                    return;
+                }
+
+                _item = draft.Item;
+                _isNew = draft.IsNew;
+                _checkpoint = new(draft.Id, draft.Version, State.Data.Revision);
+                foreach (var photo in _item.Photos)
+                {
+                    if (draft.Previews is null || !draft.Previews.TryGetValue(photo.Id, out var url)) continue;
+                    var bytes = Convert.FromBase64String(url[(url.IndexOf(',') + 1)..]);
+                    _uploads[photo.Id] = new PhotoUpload(photo.FileName, photo.ContentType, bytes,
+                        photo.Width, photo.Height, bytes.LongLength, photo.Sha256) { Id = photo.Id };
+                    _previews[photo.Id] = url;
+                }
+                _dirty = true;
+                BeforeUnload.SetDirty(WorkspaceItemId, true);
+                _draftMessage = "已恢复本机草稿，保存后会同步到时间线。";
+            }
+            catch (Exception ex) when (ex is JSException or FormatException)
+            {
+                _draftError = "草稿读取失败，请稍后重试。";
+            }
+            finally { _loadingDraft = false; }
+            return;
+        }
+
         var existing = EventId is null ? null : State.Data.Events.FirstOrDefault(item => item.Id == EventId);
         _isNew = existing is null;
         _item = existing is null
-            ? new RelationshipEvent { OccurredOn = State.Today, StageId = State.Data.Stages.OrderBy(item => item.SortOrder).First().Id }
+            ? new RelationshipEvent
+            {
+                OccurredOn = State.Today,
+                IsAnniversary = NewAnniversary,
+                StageId = State.Data.Stages.FirstOrDefault(stage => stage.Id == Filters.StageId)?.Id
+                    ?? State.Data.Stages.OrderBy(item => item.SortOrder).First().Id
+            }
             : JsonClone(existing);
-        DirtyRegistry.Register(WorkspaceItemId, () => _dirty, SaveForCloseAsync);
+        _item.Photos = _item.Photos.OrderBy(photo => photo.SortOrder).ToList();
     }
 
     private async Task UploadAsync(InputFileChangeEventArgs args)
     {
+        if (_saving || _uploading) return;
         _uploading = true;
-        _errors.Clear();
+        _status = string.Empty;
+        BeforeUnload.SetDirty(WorkspaceItemId, true);
+        _photoErrors.Clear();
         try
         {
-            foreach (var file in args.GetMultipleFiles(9))
+            var remaining = LoveevoValidation.MaxPhotosPerEvent - _item.Photos.Count;
+            if (args.FileCount > remaining)
             {
-                if (_item.Photos.Count + _uploads.Count >= LoveevoValidation.MaxPhotosPerEvent)
-                {
-                    _errors.Add(new(string.Empty, "每条事件最多 9 张照片。"));
-                    break;
-                }
-                await using var stream = file.OpenReadStream(LoveevoValidation.MaxPhotoBytes);
-                using var buffer = new MemoryStream();
-                await stream.CopyToAsync(buffer);
-                var upload = await Images.CompressAsync(file.Name, file.ContentType, buffer.ToArray());
-                _uploads.Add(new PendingUpload(upload, $"data:{upload.ContentType};base64,{Convert.ToBase64String(upload.Data)}"));
-                MarkDirty();
+                _photoErrors.Add($"还可添加 {remaining} 张照片，本次未添加。请重新选择。");
+                return;
             }
-        }
-        catch (Exception ex)
-        {
-            _errors.Add(new(string.Empty, ex.Message));
+            foreach (var file in args.GetMultipleFiles(remaining))
+            {
+                if (file.Size > LoveevoValidation.MaxPhotoBytes)
+                {
+                    _photoErrors.Add($"“{file.Name}”超过 10 MB，已跳过。");
+                    continue;
+                }
+                try
+                {
+                    await using var stream = file.OpenReadStream(LoveevoValidation.MaxPhotoBytes);
+                    using var buffer = new MemoryStream();
+                    await stream.CopyToAsync(buffer);
+                    var upload = await Images.CompressAsync(file.Name, file.ContentType, buffer.ToArray());
+                    _item.Photos.Add(upload.ToPhoto(_item.Id, _item.Photos.Count, _item.Photos.Count == 0));
+                    _uploads.Add(upload.Id, upload);
+                    _photoRevision++;
+                    _previews.Add(upload.Id, $"data:{upload.ContentType};base64,{Convert.ToBase64String(upload.Data)}");
+                    MarkDirty();
+                }
+                catch (Exception ex) when (ex is JSException or IOException or InvalidOperationException)
+                {
+                    _photoErrors.Add($"无法读取“{file.Name}”，请检查图片格式或重新选择。");
+                }
+            }
         }
         finally
         {
+            _filePicker++;
             _uploading = false;
+            BeforeUnload.SetDirty(WorkspaceItemId, _dirty);
         }
     }
 
     private async Task SaveAsync()
     {
-        await SaveCoreAsync(close: false);
+        await SaveCoreAsync();
     }
 
-    private async Task<bool> SaveForCloseAsync() => await SaveCoreAsync(close: false);
-
-    private async Task<bool> SaveCoreAsync(bool close)
+    private async Task SaveCopyAsync()
     {
-        if (_saving) return false;
+        if (_saving || _uploading || !await DialogService.ConfirmAsync("保留两个版本",
+            "将本页内容和照片保存为一条新回忆。原回忆和其他页面的草稿会保留。", "另存为新回忆")) return;
+        await SaveCoreAsync(asCopy: true);
+    }
+
+    private async Task<bool> SaveCoreAsync(bool asCopy = false)
+    {
+        if (_saving || _uploading) return false;
         _saving = true;
         _errors.Clear();
         _status = string.Empty;
         try
         {
-            await State.SaveEventAsync(_item, _uploads.Select(item => item.Upload).ToList());
+            await StopDraftWriteAsync();
+            if (asCopy)
+            {
+                var copy = JsonClone(_item);
+                copy.Id = Guid.NewGuid().ToString("N");
+                copy.CreatedAt = DateTimeOffset.UtcNow;
+                var uploads = new List<PhotoUpload>();
+                foreach (var photo in copy.Photos)
+                {
+                    var bytes = _uploads.TryGetValue(photo.Id, out var upload) ? upload.Data
+                        : await Store.GetPhotoBytesAsync(photo.Id) ?? throw new InvalidOperationException("原照片已被移除，请先移除缺失的照片。");
+                    var clone = new PhotoUpload(photo.FileName, photo.ContentType, bytes, photo.Width, photo.Height, bytes.Length, photo.Sha256);
+                    photo.EventId = copy.Id;
+                    photo.Id = clone.Id;
+                    uploads.Add(clone);
+                }
+                if (_disposed || State.Data.Preferences.PrivacyMode) return false;
+                await State.SaveEventAsync(copy, uploads, draftCheckpoint: new(Guid.NewGuid().ToString("N"), null, State.Data.Revision));
+                _item = copy;
+            }
+            else await State.SaveEventAsync(_item, _uploads.Values.ToList(), requireExisting: !_isNew, draftCheckpoint: _checkpoint);
+            _conflict = false;
+            _checkpoint = new(Guid.NewGuid().ToString("N"), null, State.Data.Revision);
+            _draftMessage = null;
+            _photoRevision = _storedPhotoRevision = 0;
             var saved = State.Data.Events.First(item => item.Id == _item.Id);
             _item = JsonClone(saved);
+            _isNew = false;
             _uploads.Clear();
+            _previews.Clear();
+            _photoErrors.Clear();
             _dirty = false;
             BeforeUnload.SetDirty(WorkspaceItemId, false);
             _status = "已保存到本机。";
@@ -214,30 +365,49 @@
         }
         catch (Exception ex)
         {
+            if (ex is InvalidOperationException or ConcurrencyConflictException) _conflict = true;
             _errors.Add(new(string.Empty, ex.Message));
             return false;
         }
         finally
         {
             _saving = false;
+            if (_dirty) ScheduleDraft();
         }
     }
 
-    private async Task ExitPrivacyAsync()
+    private Task ExitPrivacyAsync() => State.SetPrivacyAsync(false);
+
+    private async Task<bool> CanLeaveAsync()
     {
-        var preferences = System.Text.Json.JsonSerializer.Deserialize<AppPreferences>(System.Text.Json.JsonSerializer.Serialize(State.Data.Preferences))!;
-        preferences.PrivacyMode = false;
-        await State.SavePreferencesAsync(preferences);
+        if (_uploading || _saving) return false;
+        if (!_dirty) return true;
+        if (DialogService.IsCloseDecisionOpen) return false;
+        var decision = await DialogService.RequestCloseDecisionAsync("未保存的修改");
+        if (decision == CloseDecision.Save) return await SaveCoreAsync();
+        if (decision != CloseDecision.Discard) return false;
+        await StopDraftWriteAsync();
+        if (_checkpoint.Version is { } version)
+        {
+            try { await Drafts.DiscardAsync(_checkpoint.Id, version); }
+            catch (JSException)
+            {
+                _draftMessage = "未能移除本机草稿，请稍后重试。";
+                await InvokeAsync(StateHasChanged);
+                return false;
+            }
+        }
+        _checkpoint = new(Guid.NewGuid().ToString("N"), null, State.Data.Revision);
+        _storedPhotoRevision = -1;
+        _draftMessage = null;
+        return true;
     }
 
     private async Task CloseAsync()
     {
-        if (_dirty)
-        {
-            var decision = await DialogService.RequestCloseDecisionAsync("未保存的修改");
-            if (decision == CloseDecision.Cancel) return;
-            if (decision == CloseDecision.Save && !await SaveForCloseAsync()) return;
-        }
+        if (!await CanLeaveAsync()) return;
+        _dirty = false;
+        BeforeUnload.SetDirty(WorkspaceItemId, false);
         await OnRequestClose.InvokeAsync();
     }
 
@@ -248,43 +418,88 @@
         MarkDirty();
     }
 
-    private Task SetCoverAsync(string photoId)
+    private void SetCover(string photoId)
     {
         foreach (var photo in _item.Photos) photo.IsCover = photo.Id == photoId;
         MarkDirty();
-        return Task.CompletedTask;
     }
 
-    private Task MovePhotoAsync(PhotoGallery.PhotoMoveRequest request)
+    private void MovePhoto(PhotoGallery.PhotoMoveRequest request)
     {
-        var ordered = _item.Photos.OrderBy(photo => photo.SortOrder).ToList();
-        var index = ordered.FindIndex(photo => photo.Id == request.Id);
-        var target = Math.Clamp(index + request.Direction, 0, ordered.Count - 1);
-        (ordered[index], ordered[target]) = (ordered[target], ordered[index]);
-        for (var i = 0; i < ordered.Count; i += 1) ordered[i].SortOrder = i;
-        _item.Photos = ordered;
-        MarkDirty();
-        return Task.CompletedTask;
+        var photo = _item.Photos.FirstOrDefault(photo => photo.Id == request.Id);
+        if (photo is null || request.Position < 0 || request.Position >= _item.Photos.Count) return;
+        _item.Photos.Remove(photo);
+        _item.Photos.Insert(request.Position, photo);
+        UpdateOrder();
     }
 
     private void RemovePhoto(string photoId)
     {
+        _photoErrors.Clear();
+        _uploads.Remove(photoId);
+        if (_previews.Remove(photoId)) _photoRevision++;
         _item.Photos.RemoveAll(photo => photo.Id == photoId);
         if (_item.Photos.Count > 0 && _item.Photos.All(photo => !photo.IsCover))
-            _item.Photos.OrderBy(photo => photo.SortOrder).First().IsCover = true;
-        MarkDirty();
+            _item.Photos[0].IsCover = true;
+        UpdateOrder();
     }
 
-    private void RemoveUpload(PendingUpload upload)
+    private void UpdateOrder()
     {
-        _uploads.Remove(upload);
+        for (var i = 0; i < _item.Photos.Count; i++) _item.Photos[i].SortOrder = i;
         MarkDirty();
     }
 
     private void MarkDirty()
     {
+        _status = string.Empty;
         _dirty = true;
         BeforeUnload.SetDirty(WorkspaceItemId, true);
+        ScheduleDraft();
+    }
+
+    private void ScheduleDraft()
+    {
+        if (_disposed) return;
+        _draftDelay?.Cancel();
+        _draftDelay?.Dispose();
+        _draftDelay = new();
+        _draftMessage = "正在保存草稿…";
+        _ = WriteDraftAsync(_draftDelay.Token);
+    }
+
+    private async Task StopDraftWriteAsync()
+    {
+        _draftDelay?.Cancel();
+        // Wait for any queued IndexedDB write before committing or discarding.
+        await _draftGate.WaitAsync();
+        _draftGate.Release();
+    }
+
+    private async Task WriteDraftAsync(CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(450, token);
+            await _draftGate.WaitAsync(token);
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                var draft = new MemoryDraft(_checkpoint.Id, Guid.NewGuid().ToString("N"), _isNew, _item, DateTimeOffset.UtcNow);
+                var revision = _photoRevision;
+                if (await Drafts.WriteAsync(draft, _checkpoint, revision != _storedPhotoRevision ? _previews : null))
+                {
+                    _checkpoint = _checkpoint with { Version = draft.Version };
+                    _storedPhotoRevision = revision;
+                    if (!token.IsCancellationRequested) _draftMessage = "草稿已保存在本机";
+                }
+                else { _conflict = true; _draftMessage = "其他页面已更改草稿或原记录。可另存为新回忆。"; }
+            }
+            finally { _draftGate.Release(); }
+        }
+        catch (OperationCanceledException) { return; }
+        catch (JSException) { _draftMessage = "草稿未能自动保存，请手动保存并检查本机空间。"; }
+        if (!_disposed && !token.IsCancellationRequested) await InvokeAsync(StateHasChanged);
     }
 
     private static string MoodEmoji(string mood) => mood switch
@@ -303,9 +518,10 @@
 
     public void Dispose()
     {
+        _disposed = true;
+        _draftDelay?.Cancel();
+        _draftDelay?.Dispose();
         DirtyRegistry.Unregister(WorkspaceItemId);
         BeforeUnload.SetDirty(WorkspaceItemId, false);
     }
-
-    private sealed record PendingUpload(PhotoUpload Upload, string PreviewUrl);
 }

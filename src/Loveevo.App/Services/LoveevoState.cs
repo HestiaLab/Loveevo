@@ -37,14 +37,21 @@ public sealed class LoveevoState
 
     public async Task ReloadAsync()
     {
-        _data = await _store.LoadAsync();
-        Changed?.Invoke();
+        await _writeGate.WaitAsync();
+        try
+        {
+            _data = await _store.LoadAsync();
+            Changed?.Invoke();
+        }
+        finally { _writeGate.Release(); }
     }
 
     public async Task SaveEventAsync(
         RelationshipEvent candidate,
         IReadOnlyList<PhotoUpload>? uploads = null,
-        IReadOnlyList<string>? deletePhotoIds = null)
+        IReadOnlyList<string>? deletePhotoIds = null,
+        bool requireExisting = false,
+        DraftCheckpoint? draftCheckpoint = null)
     {
         await WriteAsync(data =>
         {
@@ -59,6 +66,8 @@ public sealed class LoveevoState
             if (issues.Count > 0) throw new ValidationException(issues);
 
             var existing = data.Events.FirstOrDefault(existing => existing.Id == item.Id);
+            if (requireExisting && existing is null)
+                throw new InvalidOperationException("这条回忆已被删除，无法保存修改。");
             if (existing is not null && existing.UpdatedAt != candidate.UpdatedAt)
                 throw new InvalidOperationException("这条事件已在另一个标签页中更新，请关闭后重新打开再编辑。");
 
@@ -69,31 +78,32 @@ public sealed class LoveevoState
                 .ToList() ?? [];
             item.Photos = item.Photos.Where(photo => !removed.Contains(photo.Id)).ToList();
             var puts = new List<PhotoWrite>();
+            var knownIds = existing?.Photos.Select(photo => photo.Id).ToHashSet(StringComparer.Ordinal) ?? [];
             foreach (var upload in uploads ?? [])
             {
-                if (item.Photos.Count >= LoveevoValidation.MaxPhotosPerEvent)
-                    throw new ValidationException([new(nameof(item.Photos), $"每条事件最多 {LoveevoValidation.MaxPhotosPerEvent} 张照片。")]);
-                var photo = new EventPhoto
-                {
-                    EventId = item.Id,
-                    FileName = upload.FileName,
-                    ContentType = upload.ContentType,
-                    Width = upload.Width,
-                    Height = upload.Height,
-                    SizeBytes = upload.SizeBytes,
-                    Sha256 = upload.Sha256,
-                    SortOrder = item.Photos.Count
-                };
-                item.Photos.Add(photo);
+                if (removed.Contains(upload.Id)) continue;
+                if (!knownIds.Add(upload.Id) || data.Events.Any(memory => memory.Photos.Any(photo => photo.Id == upload.Id)))
+                    throw new InvalidOperationException("照片已被使用，请重新选择照片。");
+                var index = item.Photos.FindIndex(photo => photo.Id == upload.Id);
+                var draft = index < 0 ? null : item.Photos[index];
+                var photo = upload.ToPhoto(item.Id, draft?.SortOrder ?? item.Photos.Count, draft?.IsCover ?? false);
+                if (index < 0) item.Photos.Add(photo);
+                else item.Photos[index] = photo;
                 puts.Add(new PhotoWrite(photo, upload.Data));
             }
 
-            var hasCover = item.Photos.Any(photo => photo.IsCover);
+            if (item.Photos.Count > LoveevoValidation.MaxPhotosPerEvent)
+                throw new ValidationException([new(nameof(item.Photos), $"每条回忆最多 {LoveevoValidation.MaxPhotosPerEvent} 张照片。")]);
+
+            if (item.Photos.Any(photo => !knownIds.Remove(photo.Id)))
+                throw new InvalidOperationException("照片不存在或重复，请重新打开回忆后再编辑。");
+
             var ordered = item.Photos.OrderBy(photo => photo.SortOrder).ToList();
+            var cover = ordered.FirstOrDefault(photo => photo.IsCover) ?? ordered.FirstOrDefault();
             for (var index = 0; index < ordered.Count; index += 1)
             {
                 ordered[index].SortOrder = index;
-                ordered[index].IsCover = !hasCover ? index == 0 : ordered[index].IsCover;
+                ordered[index].IsCover = ordered[index] == cover;
             }
             item.Photos = ordered;
 
@@ -101,44 +111,73 @@ public sealed class LoveevoState
             if (indexInData >= 0) data.Events[indexInData] = item;
             else data.Events.Add(item);
 
-            return new WriteResult(data, puts, deletedPhotos);
+            return new WriteResult(data, puts, deletedPhotos, Draft: draftCheckpoint);
         });
     }
 
-    public Task MoveToTrashAsync(string eventId) => WriteAsync(data =>
+    private static RelationshipEvent CheckedEvent(LoveevoData data, string id, bool trashed, DateTimeOffset? expected)
     {
-        var item = data.Events.FirstOrDefault(existing => existing.Id == eventId)
-            ?? throw new InvalidOperationException("找不到要删除的事件。");
-        item.DeletedAt = DateTimeOffset.UtcNow;
-        item.UpdatedAt = DateTimeOffset.UtcNow;
+        var item = data.Events.FirstOrDefault(candidate => candidate.Id == id);
+        if (item is null || (item.DeletedAt is not null) != trashed || (expected is not null && item.UpdatedAt != expected))
+            throw new InvalidOperationException("这条回忆的状态已改变，请核对后重试。");
+        return item;
+    }
+
+    public Task ChangeDateAsync(SpecialDate? original, SpecialDate? updated) => WriteAsync(data =>
+    {
+        if (updated is not null && !AnniversaryCalendar.Valid(updated))
+            throw new InvalidOperationException("请填写名称和有效日期。");
+        var id = original?.Id ?? updated!.Id;
+        var current = data.SpecialDates.FirstOrDefault(d => d.Id == id);
+        if (current != original || updated is not null && updated.Id != id)
+            throw new InvalidOperationException("其他页面已更改此日期，请重新核对。");
+        if (current is not null) data.SpecialDates.Remove(current);
+        if (updated is not null) data.SpecialDates.Add(updated);
         return new WriteResult(data);
     });
 
-    public Task RestoreAsync(string eventId) => WriteAsync(data =>
+    public Task UpdateSelectionAsync(IReadOnlyList<RelationshipEvent> selection, bool trash, bool favorite = true) => WriteAsync(data =>
     {
-        var item = data.Events.FirstOrDefault(existing => existing.Id == eventId)
-            ?? throw new InvalidOperationException("找不到要恢复的事件。");
+        foreach (var selected in selection)
+        {
+            var item = CheckedEvent(data, selected.Id, false, selected.UpdatedAt);
+            item.UpdatedAt = DateTimeOffset.UtcNow;
+            if (trash) item.DeletedAt = item.UpdatedAt;
+            else item.IsFavorite = favorite;
+        }
+        return new WriteResult(data);
+    });
+
+    public Task MoveToTrashAsync(string eventId, DateTimeOffset? expected = null) => WriteAsync(data =>
+    {
+        var item = CheckedEvent(data, eventId, false, expected);
+        item.DeletedAt = item.UpdatedAt = DateTimeOffset.UtcNow;
+        return new WriteResult(data);
+    });
+
+    public Task RestoreAsync(string eventId, DateTimeOffset? expected = null) => WriteAsync(data =>
+    {
+        var item = CheckedEvent(data, eventId, true, expected);
         item.DeletedAt = null;
         item.UpdatedAt = DateTimeOffset.UtcNow;
         return new WriteResult(data);
     });
 
-    public Task DeleteForeverAsync(string eventId) => WriteAsync(data =>
+    public Task DeleteForeverAsync(string eventId, DateTimeOffset? expected = null) => WriteAsync(data =>
     {
-        var item = data.Events.FirstOrDefault(existing => existing.Id == eventId)
-            ?? throw new InvalidOperationException("找不到要删除的事件。");
+        var item = CheckedEvent(data, eventId, true, expected);
         data.Events.Remove(item);
         return new WriteResult(data, PhotosToDelete: item.Photos.Select(photo => photo.Id).ToList());
     });
 
-    public Task EmptyTrashAsync() => WriteAsync(data =>
+    public Task EmptyTrashAsync(IReadOnlyList<RelationshipEvent> confirmed) => WriteAsync(data =>
     {
-        var trashed = data.Events.Where(item => item.DeletedAt is not null).ToList();
-        data.Events.RemoveAll(item => item.DeletedAt is not null);
+        var trashed = confirmed.Select(item => CheckedEvent(data, item.Id, true, item.UpdatedAt)).ToHashSet();
+        data.Events.RemoveAll(trashed.Contains);
         return new WriteResult(data, PhotosToDelete: trashed.SelectMany(item => item.Photos).Select(photo => photo.Id).ToList());
     });
 
-    public Task SaveStageAsync(RelationshipStage candidate) => WriteAsync(data =>
+    public Task SaveStageAsync(RelationshipStage candidate, int? position = null) => WriteAsync(data =>
     {
         var stage = Clone(candidate);
         stage.Name = stage.Name.Trim();
@@ -151,7 +190,15 @@ public sealed class LoveevoState
             if (data.Stages[index].UpdatedAt != candidate.UpdatedAt)
                 throw new InvalidOperationException("该阶段已在另一个标签页中更新，请重新打开后再编辑。");
             if (data.Stages[index].IsPreset) stage.IsPreset = true;
+            stage.SortOrder = data.Stages[index].SortOrder;
             data.Stages[index] = stage;
+            if (position is int target)
+            {
+                data.Stages.RemoveAt(index);
+                data.Stages = data.Stages.OrderBy(item => item.SortOrder).ToList();
+                data.Stages.Insert(Math.Clamp(target, 0, data.Stages.Count), stage);
+                NormalizeStages(data);
+            }
         }
         else
         {
@@ -169,6 +216,7 @@ public sealed class LoveevoState
         if (data.Events.Any(item => item.StageId == stageId))
             throw new InvalidOperationException("该阶段仍有关联事件，请先转移或删除事件。");
         data.Stages.Remove(stage);
+        data.Stages = data.Stages.OrderBy(item => item.SortOrder).ToList();
         NormalizeStages(data);
         return new WriteResult(data);
     });
@@ -176,15 +224,20 @@ public sealed class LoveevoState
     public Task ReorderStagesAsync(IReadOnlyList<string> orderedIds) => WriteAsync(data =>
     {
         var map = data.Stages.ToDictionary(item => item.Id);
-        var ordered = orderedIds.Where(map.ContainsKey).Select(id => map[id]).ToList();
+        var ordered = orderedIds.Distinct().Where(map.ContainsKey).Select(id => map[id]).ToList();
         ordered.AddRange(data.Stages.Where(item => !orderedIds.Contains(item.Id)).OrderBy(item => item.SortOrder));
         data.Stages = ordered;
         NormalizeStages(data);
         return new WriteResult(data);
     });
 
-    public Task SaveProfileAsync(RelationshipProfile profile) => WriteAsync(data =>
+    public static bool SameProfile(RelationshipProfile a, RelationshipProfile b) =>
+        a.PartnerOneName == b.PartnerOneName && a.PartnerTwoName == b.PartnerTwoName && a.StartDate == b.StartDate;
+
+    public Task SaveProfileAsync(RelationshipProfile profile, RelationshipProfile original) => WriteAsync(data =>
     {
+        if (!SameProfile(data.Profile, original))
+            throw new InvalidOperationException("关系资料已在其他页面更改，请先载入最新资料。");
         data.Profile.PartnerOneName = profile.PartnerOneName.Trim();
         data.Profile.PartnerTwoName = profile.PartnerTwoName.Trim();
         data.Profile.StartDate = profile.StartDate;
@@ -193,26 +246,51 @@ public sealed class LoveevoState
         return new WriteResult(data);
     });
 
-    public Task SavePreferencesAsync(AppPreferences preferences) => WriteAsync(data =>
+    public Task SaveTimelineSortAsync(string sort) => WriteAsync(data =>
     {
-        data.Preferences = Clone(preferences);
+        data.Preferences.TimelineSort = sort;
         return new WriteResult(data);
     });
 
-    public async Task ClearAllAsync()
+    public Task SetPrivacyAsync(bool enabled) => WriteAsync(data =>
     {
-        await _writeGate.WaitAsync();
-        try
+        data.Preferences.PrivacyMode = enabled;
+        return new WriteResult(data);
+    });
+
+    public Task SetThemeAsync(string theme) => WriteAsync(data =>
+    {
+        data.Preferences.Theme = theme;
+        return new WriteResult(data);
+    });
+
+    public Task CompleteOnboardingAsync(RelationshipProfile profile, RelationshipEvent? first) => WriteAsync(data =>
+    {
+        if (data.Preferences.OnboardingCompleted) throw new ConcurrencyConflictException();
+        var issues = LoveevoValidation.ValidateProfile(profile, Today).ToList();
+        if (first is not null) issues.AddRange(LoveevoValidation.ValidateEvent(first, data, Today));
+        if (issues.Count > 0) throw new ValidationException(issues);
+        data.Profile = new RelationshipProfile
         {
-            await _store.ClearAsync();
-            _data = new LoveevoData();
-            Changed?.Invoke();
-        }
-        finally
+            PartnerOneName = profile.PartnerOneName.Trim(),
+            PartnerTwoName = profile.PartnerTwoName.Trim(),
+            StartDate = profile.StartDate
+        };
+        if (first is not null)
         {
-            _writeGate.Release();
+            var item = Clone(first);
+            item.Title = item.Title.Trim();
+            data.Events.Add(item);
         }
-    }
+        data.Preferences.OnboardingCompleted = true;
+        return new WriteResult(data);
+    });
+
+    public Task ClearAllAsync(long expectedRevision, Dictionary<string, string>? drafts = null) => WriteAsync(data =>
+    {
+        if (data.Revision != expectedRevision) throw new ConcurrencyConflictException();
+        return new WriteResult(new LoveevoData(), ReplaceAll: true, Restore: new(drafts, []));
+    });
 
     private async Task WriteAsync(Func<LoveevoData, WriteResult> mutate)
     {
@@ -230,7 +308,7 @@ public sealed class LoveevoState
                         result.PhotosToPut,
                         result.PhotosToDelete,
                         result.ReplaceAll,
-                        latest.Revision);
+                        latest.Revision, draft: result.Draft, restore: result.Restore);
                     _data = result.Data;
                     Changed?.Invoke();
                     return;
@@ -251,7 +329,7 @@ public sealed class LoveevoState
     private static void NormalizeStages(LoveevoData data)
     {
         var order = 0;
-        foreach (var stage in data.Stages.OrderBy(item => item.SortOrder))
+        foreach (var stage in data.Stages)
             stage.SortOrder = order++;
     }
 
@@ -262,7 +340,9 @@ public sealed class LoveevoState
         LoveevoData Data,
         IReadOnlyList<PhotoWrite>? PhotosToPut = null,
         IReadOnlyList<string>? PhotosToDelete = null,
-        bool ReplaceAll = false);
+        bool ReplaceAll = false,
+        DraftCheckpoint? Draft = null,
+        DraftRestore? Restore = null);
 }
 
 public sealed class ValidationException(IReadOnlyList<ValidationIssue> issues) : Exception(issues.First().Message)

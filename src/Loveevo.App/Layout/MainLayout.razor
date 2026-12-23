@@ -4,7 +4,9 @@
 @using Microsoft.Extensions.Localization
 @using Loveevo.App.Localization
 @inject LoveevoState State
+@inject TimelineFilterState Filters
 @inject BrowserStore Store
+@inject DialogService Dialogs
 @inject IStringLocalizer<LoveevoStrings> Text
 @inject IJSRuntime JS
 
@@ -26,6 +28,7 @@ else
 
 @code {
     private bool _updateReady;
+    private string? _appliedTheme;
     private IJSObjectReference? _themeModule;
     private IJSObjectReference? _pwaModule;
     private DotNetObjectReference<PwaCallback>? _pwaCallback;
@@ -37,12 +40,40 @@ else
         State.Changed += OnStateChanged;
         _pwaModule = await JS.InvokeAsync<IJSObjectReference>("getLoveevoPwa");
         _themeModule = await JS.InvokeAsync<IJSObjectReference>("getLoveevo");
-        await _themeModule.InvokeVoidAsync("setTheme", State.Data.Preferences.Theme);
+        await ApplyThemeAsync();
         _pwaCallback = DotNetObjectReference.Create(new PwaCallback(() => _ = InvokeAsync(() => { _updateReady = true; StateHasChanged(); })));
         await _pwaModule.InvokeVoidAsync("register", _pwaCallback);
     }
 
-    private void OnStateChanged() => _ = InvokeAsync(StateHasChanged);
+    private async Task ApplyThemeAsync()
+    {
+        if (_themeModule is null || State.Data.Preferences.Theme == _appliedTheme) return;
+        _appliedTheme = State.Data.Preferences.Theme;
+        await _themeModule.InvokeVoidAsync("setTheme", _appliedTheme);
+    }
+
+    private void OnStateChanged()
+    {
+        _ = ApplyThemeAsync();
+        if (State.Data.Preferences.PrivacyMode || !State.Data.Preferences.OnboardingCompleted)
+        {
+            if (Dialogs.IsConfirmationOpen) Dialogs.ResolveConfirmation(false);
+            if (Dialogs.IsCloseDecisionOpen) Dialogs.ResolveCloseDecision(CloseDecision.Cancel);
+            _ = JS.InvokeVoidAsync("loveevo.clearThumbnails");
+            Filters.ReturnSection = Filters.ReturnId = null;
+            Filters.AlbumMonth = "";
+            Filters.AlbumDuplicates = Filters.PanelOpen = false;
+            Filters.AlbumLimit = 24;
+            Filters.FocusEventId = null;
+            Filters.Clear();
+        }
+        else if (Filters.StageId is { } id && State.Data.Stages.All(stage => stage.Id != id))
+        {
+            Filters.StageId = null;
+            Filters.NotifyChanged();
+        }
+        _ = InvokeAsync(StateHasChanged);
+    }
 
     private async Task ApplyUpdateAsync()
     {

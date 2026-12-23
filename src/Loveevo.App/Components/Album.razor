@@ -1,0 +1,195 @@
+@using System.IO.Compression
+@inject TimelineFilterState Filters
+@inject BrowserStore Store
+@inject IJSRuntime JS
+@implements IDisposable
+
+<main class="lv-collection">
+    <header class="lv-collection-heading">
+        <div>
+            <span class="lv-eyebrow">按回忆日期浏览</span>
+            <h1>相册</h1>
+        </div>
+        @if (_all.Count > 0)
+        {
+            <select class="lv-month-select" aria-label="照片月份" @bind="_month" @bind:after="ApplyMonth">
+                <option value="">全部月份</option>
+                @foreach (var month in _all.Select(entry => entry.Month).Distinct())
+                {
+                    <option value="@month">@month</option>
+                }
+            </select>
+        }
+    </header>
+    @if (Data.Preferences.PrivacyMode)
+    {
+        <div class="lv-empty-state"><Icon Name="lock" Size="32" /><h2>相册已隐藏</h2><p>退出隐私模式后查看照片。</p></div>
+    }
+    else if (_all.Count == 0)
+    {
+        <div class="lv-empty-state">
+            <Icon Name="camera" Size="36" />
+            <h2>还没有照片</h2>
+            <p>为回忆添加照片后，就能在这里按月份回顾。</p>
+            <button type="button" class="lv-button primary" @onclick="OnNew">记录新的回忆</button>
+        </div>
+    }
+    else
+    {
+        <div class="lv-inline-options lv-album-tools">
+            <button type="button" class="lv-button ghost small" @onclick="ToggleSelection" disabled="@_busy">@(_selecting ? "退出多选" : "选择照片")</button>
+            @if (_selecting)
+            {
+                <button type="button" class="lv-button primary small" disabled="@(_busy || _selected.Count == 0)" @onclick="DownloadAsync">下载所选（@_selected.Count）</button>
+            }
+            @if (_duplicates.Count > 0)
+            {
+                <label class="lv-checkbox-row"><input type="checkbox" @bind="_duplicatesOnly" @bind:after="ApplyMonth" /> 只看重复照片（@_duplicates.Count 组）</label>
+            }
+        </div>
+        @if (_message is not null) { <p role="status" class="lv-muted">@_message</p> }
+        <p class="lv-muted" role="status">@_entries.Count 张照片 · @_entries.Select(entry => entry.Memory.Id).Distinct().Count() 条回忆</p>
+        @foreach (var group in _entries.Take(_limit).GroupBy(entry => entry.Month))
+        {
+            <section class="lv-album-month">
+                <h2>@group.Key</h2>
+                <div class="lv-album-grid">
+                    @foreach (var entry in group)
+                    {
+                        <button type="button" @key="entry.Photo.Id" class="lv-album-tile"
+                                aria-pressed="@(_selecting ? _selected.Contains(entry.Photo.Id).ToString().ToLowerInvariant() : null)"
+                                aria-label="@(_selecting ? "选择" : "预览") @entry.Memory.Title 的第 @(entry.Photo.SortOrder + 1) 张照片"
+                                @onclick="() => Activate(entry)">
+                            <CoverImage Photo="entry.Photo" Thumbnail="true" />
+                            @if (_selecting) { <b aria-hidden="true">@(_selected.Contains(entry.Photo.Id) ? "✓" : "○")</b> }
+                            <span>@entry.Memory.Title</span>
+                        </button>
+                    }
+                </div>
+            </section>
+        }
+        @if (_limit < _entries.Count)
+        {
+            <button type="button" class="lv-button ghost" @onclick="() => _limit += PageSize">显示更多照片</button>
+        }
+        @if (_index >= 0)
+        {
+            var entry = _entries[_index];
+            <PhotoPreview Label="相册预览" Title="@entry.Memory.Title" Caption="@(entry.Memory.OccurredOn.ToString("yyyy 年 M 月 d 日") + " · ")"
+                          Photo="entry.Photo" Position="_index" Count="_entries.Count" OnMove="Move" OnClosed="() => _index = -1">
+                <button type="button" class="lv-button primary" @onclick="() => OnOpen.InvokeAsync(entry.Memory.Id)">查看回忆</button>
+            </PhotoPreview>
+        }
+    }
+</main>
+
+@code {
+    [Parameter, EditorRequired] public LoveevoData Data { get; set; } = null!;
+    [Parameter] public EventCallback<string> OnOpen { get; set; }
+    [Parameter] public EventCallback OnNew { get; set; }
+
+    private sealed record Entry(RelationshipEvent Memory, EventPhoto Photo)
+    {
+        public string Month => Memory.OccurredOn.ToString("yyyy 年 M 月");
+    }
+
+    private const int PageSize = 24;
+    private int _limit { get => Filters.AlbumLimit; set => Filters.AlbumLimit = value; }
+    private bool _selecting, _busy, _disposed;
+    private bool _duplicatesOnly { get => Filters.AlbumDuplicates; set => Filters.AlbumDuplicates = value; }
+    private HashSet<string> _duplicates = [];
+    private readonly HashSet<string> _selected = [];
+    private string? _message;
+
+    public void Dispose() => _disposed = true;
+    private void ToggleSelection()
+    {
+        _selecting = !_selecting;
+        _selected.Clear();
+        _message = null;
+    }
+
+    private void Activate(Entry entry)
+    {
+        if (!_selecting) _index = _entries.IndexOf(entry);
+        else if (!_selected.Add(entry.Photo.Id)) _selected.Remove(entry.Photo.Id);
+    }
+
+    private async Task DownloadAsync()
+    {
+        var photos = _entries.Where(e => _selected.Contains(e.Photo.Id)).ToArray();
+        if (photos.Sum(e => e.Photo.SizeBytes) > Loveevo.Core.Services.BackupService.MaxArchiveBytes)
+        {
+            _message = "所选照片超过 256 MiB，请分批下载。";
+            return;
+        }
+        _busy = true;
+        _message = "正在整理照片…";
+        var revision = Data.Revision;
+        try
+        {
+            using var buffer = new MemoryStream();
+            using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var index = 0;
+                foreach (var entry in photos)
+                {
+                    if (_disposed || Data.Preferences.PrivacyMode || revision != Data.Revision) return;
+                    var bytes = await Store.GetPhotoBytesAsync(entry.Photo.Id) ?? throw new IOException();
+                    var file = archive.CreateEntry($"{entry.Memory.OccurredOn:yyyy-MM-dd}-{++index:D3}.webp", CompressionLevel.NoCompression);
+                    using var stream = file.Open();
+                    stream.Write(bytes);
+                }
+            }
+            if (_disposed || Data.Preferences.PrivacyMode || revision != Data.Revision) return;
+            await JS.InvokeVoidAsync("loveevo.downloadFile", buffer.ToArray(), "loveevo-photos.zip", "application/zip");
+            _message = $"已请求下载 {photos.Length} 张照片，请检查下载记录。";
+        }
+        catch (Exception) { _message = "无法下载所选照片，请重新选择或减少数量。"; }
+        finally
+        {
+            _busy = false;
+            if (revision != Data.Revision && !Data.Preferences.PrivacyMode) _message = "相册已更新，请核对后再下载。";
+        }
+    }
+    private int _index = -1;
+    private string _month { get => Filters.AlbumMonth; set => Filters.AlbumMonth = value; }
+    private List<Entry> _all = [];
+    private List<Entry> _entries = [];
+
+    protected override void OnParametersSet()
+    {
+        var selected = _index >= 0 ? _entries[_index].Photo.Id : null;
+        _all = Data.Preferences.PrivacyMode ? [] : Data.Events.Where(item => item.DeletedAt is null)
+            .OrderByDescending(item => item.OccurredOn).ThenByDescending(item => item.CreatedAt)
+            .SelectMany(item => item.Photos.OrderBy(photo => photo.SortOrder).Select(photo => new Entry(item, photo)))
+            .ToList();
+        if (!_all.Any(entry => entry.Month == _month)) _month = "";
+        _duplicates = _all.Where(e => !string.IsNullOrEmpty(e.Photo.Sha256))
+            .GroupBy(e => e.Photo.Sha256).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+        if (_duplicates.Count == 0) _duplicatesOnly = false;
+        if (Data.Preferences.PrivacyMode) { _selecting = false; _message = null; }
+
+        _entries = Filtered();
+        _selected.IntersectWith(_entries.Select(e => e.Photo.Id));
+        if (selected is null) return;
+        _index = _entries.FindIndex(entry => entry.Photo.Id == selected);
+    }
+
+    private List<Entry> Filtered() => _all.Where(entry =>
+        (_month.Length == 0 || entry.Month == _month) && (!_duplicatesOnly || _duplicates.Contains(entry.Photo.Sha256))).ToList();
+
+    private void ApplyMonth()
+    {
+        _index = -1;
+        _selected.Clear();
+        _message = null;
+        _limit = PageSize;
+        _entries = Filtered();
+    }
+
+    private void Move(int delta)
+    {
+        if (_entries.Count > 0) _index = (_index + delta + _entries.Count) % _entries.Count;
+    }
+}

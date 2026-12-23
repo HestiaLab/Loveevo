@@ -1,0 +1,52 @@
+@inject IJSRuntime JS
+
+<dialog class="lv-photo-dialog @(_full ? "immersive" : "")" aria-label="@Label" @ref="_dialog" @onkeydown="OnKey" @onclose="OnClosed">
+    <header>
+        <div aria-live="polite"><strong>@Title</strong><small>@Caption@(Position + 1) / @Count</small></div>
+        <button type="button" class="lv-button ghost small" @onclick="ZoomAsync">缩放</button>
+        <button type="button" class="lv-button ghost small" @onclick="() => _full = !_full">@(_full ? "还原" : "全屏")</button>
+        <button type="button" class="lv-icon-button" aria-label="关闭预览" @onclick="CloseAsync"><Icon Name="close" /></button>
+    </header>
+    <div class="lv-preview-image">
+        <CoverImage @key="Photo.Id" Photo="Photo" PreviewUrl="@PreviewUrl" Alt="@Title" />
+    </div>
+    <footer>
+        <button type="button" class="lv-icon-button" aria-label="上一张" disabled="@(Count <= 1)" @onclick="() => OnMove.InvokeAsync(-1)"><Icon Name="chevron-left" /></button>
+        @ChildContent
+        <button type="button" class="lv-icon-button" aria-label="下一张" disabled="@(Count <= 1)" @onclick="() => OnMove.InvokeAsync(1)"><Icon Name="chevron-right" /></button>
+    </footer>
+</dialog>
+
+@code {
+    [Parameter] public string Label { get; set; } = "照片预览";
+    [Parameter] public string Title { get; set; } = "";
+    [Parameter] public string? Caption { get; set; }
+    [Parameter] public int Position { get; set; }
+    [Parameter] public int Count { get; set; }
+    [Parameter, EditorRequired] public EventPhoto Photo { get; set; } = null!;
+    [Parameter] public string? PreviewUrl { get; set; }
+    [Parameter] public EventCallback<int> OnMove { get; set; }
+    [Parameter] public EventCallback OnClosed { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private ElementReference _dialog;
+    private bool _full;
+    private string? _shown;
+    private async Task ZoomAsync() => await JS.InvokeVoidAsync("loveevo.zoomPhoto", _dialog);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender) await JS.InvokeVoidAsync("loveevo.showPreview", _dialog);
+        else if (_shown != Photo.Id) await JS.InvokeVoidAsync("loveevo.resetZoom", _dialog);
+        _shown = Photo.Id;
+    }
+
+    private async Task CloseAsync() => await JS.InvokeVoidAsync("loveevo.closePreview", _dialog);
+
+    private Task OnKey(KeyboardEventArgs args) => args.Key switch
+    {
+        "ArrowLeft" => OnMove.InvokeAsync(-1),
+        "ArrowRight" => OnMove.InvokeAsync(1),
+        _ => Task.CompletedTask
+    };
+}

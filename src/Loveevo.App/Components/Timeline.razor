@@ -1,12 +1,14 @@
 @inject LoveevoState State
 @inject TimelineFilterState Filters
+@inject IJSRuntime JS
+@inject DialogService Dialogs
 @implements IDisposable
 
 <div class="lv-timeline @(State.Data.Preferences.PrivacyMode ? "privacy-on" : "")">
-    <header class="lv-timeline-hero">
+    <header class="lv-timeline-hero @(_visibleCount > 0 ? "has-memories" : "")">
         <div class="lv-hero-glow"></div>
         <div class="lv-timeline-hero-content">
-            <span class="lv-eyebrow">@(State.Data.Preferences.PrivacyMode ? "我们的故事" : $"{State.Data.Profile.PartnerOneName} & {State.Data.Profile.PartnerTwoName} 的故事")</span>
+            <span class="lv-eyebrow">@StoryHeading</span>
             @if (State.Data.Preferences.PrivacyMode)
             {
                 <h1>隐私模式<br />已开启。</h1>
@@ -14,7 +16,8 @@
             }
             else
             {
-                <h1>把每一个心动，<br />留在时间里。</h1>
+                @if (_visibleCount == 0) { <h1>把每一个心动，<br />留在时间里。</h1> }
+                else { <h1>一起走过的时光</h1> }
                 if (State.Data.Profile.StartDate is not null)
                 {
                     var days = Math.Max(0, State.Today.DayNumber - State.Data.Profile.StartDate.Value.DayNumber + 1);
@@ -22,108 +25,225 @@
                 }
             }
         </div>
-        <div class="lv-hero-stats">
-            <div><strong>@State.VisibleEvents.Count</strong><span>条回忆</span></div>
-            <div><strong>@State.Data.Events.SelectMany(item => item.Photos).Count()</strong><span>张照片</span></div>
-            <div><strong>@State.Data.Stages.Count</strong><span>个阶段</span></div>
-        </div>
+        @if (!State.Data.Preferences.PrivacyMode)
+        {
+            <div class="lv-hero-stats">
+                <div><strong>@_visibleCount</strong><span>条回忆</span></div>
+                <div><strong>@_photoCount</strong><span>张照片</span></div>
+                <div><strong>@State.Data.Stages.Count</strong><span>个阶段</span></div>
+            </div>
+        }
     </header>
 
-    <div class="lv-timeline-toolbar">
-        <div>
-            <h2>我们的时间线</h2>
-            <p class="lv-muted">@FilterDescription</p>
-        </div>
-        <div class="lv-toolbar-actions">
-            <button type="button" class="lv-button ghost" @onclick="ToggleSort"><Icon Name="filter" Size="16" /> @(Filters.Sort == "ascending" ? "从早到晚" : "从晚到早")</button>
-            @if (_events.Count > 0)
-            {
-                <button type="button" class="lv-button primary" @onclick="OnNew"><Icon Name="plus" Size="16" /> 记录新的回忆</button>
-            }
-        </div>
-    </div>
-
-    @if (_events.Count == 0)
+    @if (State.Data.Preferences.PrivacyMode)
     {
         <div class="lv-empty-state">
-            <Icon Name="sparkles" Size="36" />
-            <h3>@(State.VisibleEvents.Count == 0 ? "故事才刚刚开始" : "没有符合条件的回忆")</h3>
-            <p>@(State.VisibleEvents.Count == 0 ? "记录第一次见面、第一次牵手，或任何你想留住的瞬间。" : "试试调整阶段、日期或心情筛选。")</p>
-            @if (State.VisibleEvents.Count == 0)
-            {
-                <button type="button" class="lv-button primary" @onclick="OnNew">写下第一条回忆</button>
-            }
-            else
-            {
-                <button type="button" class="lv-button ghost" @onclick="ClearFilters">清除筛选</button>
-            }
+            <Icon Name="lock" Size="32" />
+            <h2>时间线已隐藏</h2>
+            <p>退出隐私模式后可继续浏览和记录。</p>
+            <button type="button" class="lv-button ghost" @onclick="OnExitPrivacy">退出隐私模式</button>
         </div>
     }
     else
     {
-        <div class="lv-timeline-list">
-            @foreach (var item in _events)
+        @if (ShowDrafts) { <DraftShelf /> }
+        <div class="lv-timeline-toolbar">
+            <div>
+                <h2>我们的时间线</h2>
+                <div class="lv-result-summary">
+                    <p class="lv-muted" role="status">@FilterDescription</p>
+                    @if (_events.Count > 0)
+                    {
+                        <button type="button" class="lv-text-action" @onclick="ToggleSelection">@(_selecting ? "退出多选" : "多选")</button>
+                    }
+                    @if (Filters.IsActive && _events.Count > 0)
+                    {
+                        <button type="button" class="lv-text-action" @onclick="ClearFilters">清除筛选</button>
+                    }
+                </div>
+            </div>
+            @if (_visibleCount > 0)
             {
-                var stage = State.Data.Stages.FirstOrDefault(candidate => candidate.Id == item.StageId);
-                var cover = item.Photos.OrderBy(photo => photo.SortOrder).FirstOrDefault(photo => photo.IsCover)
-                    ?? item.Photos.OrderBy(photo => photo.SortOrder).FirstOrDefault();
-                <article class="lv-event-card" @onclick="() => OnOpen.InvokeAsync(item.Id)" tabindex="0" @onkeydown="e => OnCardKey(e, item.Id)">
-                    <div class="lv-event-date">
-                        <strong>@item.OccurredOn.Day</strong>
-                        <span>@item.OccurredOn.ToString("MMM")</span>
-                        <small>@item.OccurredOn.ToString("yyyy")</small>
-                    </div>
-                    <div class="lv-event-card-body">
-                        <div class="lv-event-card-copy">
-                            <div class="lv-event-card-meta">
-                                @if (stage is not null)
+                <label class="lv-search">
+                    <Icon Name="search" Size="17" />
+                    <input type="search" placeholder="搜索标题、回忆或地点" aria-label="搜索回忆" maxlength="200"
+                           @bind="Filters.Search" @bind:event="oninput" @bind:after="Filters.NotifyChanged" />
+                </label>
+            }
+            <div class="lv-toolbar-actions">
+                <button type="button" class="lv-button ghost" @onclick="() => _filtersOpen = !_filtersOpen" aria-expanded="@_filtersOpen.ToString().ToLowerInvariant()" aria-controls="timeline-filters"><Icon Name="filter" Size="16" /> 筛选与排序</button>
+                @if (_visibleCount > 0)
+                {
+                    <button type="button" class="lv-button primary" @onclick="OnNew"><Icon Name="plus" Size="16" /> 记录新的回忆</button>
+                }
+            </div>
+        </div>
+
+        <div id="timeline-filters" hidden="@(!_filtersOpen)">
+            @if (_filtersOpen)
+            {
+                <FilterPanel />
+            }
+        </div>
+
+        @if (_visibleCount > 0 && Filters.HasDates)
+        {
+            <div class="lv-active-filters">
+                <button type="button" class="lv-clear-date" @onclick="() => Filters.SelectMonth(null)" aria-label="清除日期筛选">
+                    <Icon Name="calendar" Size="14" /> @DateDescription <Icon Name="close" Size="14" />
+                </button>
+                @if (Filters.InvalidRange)
+                {
+                    <span role="alert">开始日期晚于结束日期。</span>
+                    <button type="button" class="lv-text-action" @onclick="SwapDates">交换日期</button>
+                }
+            </div>
+        }
+
+        @if (_selecting || _selectionMessage is not null)
+        {
+            <div class="lv-batch">
+                @if (_selecting)
+                {
+                    <span role="status">已选 @_selected.Count 条</span>
+                    <button type="button" class="lv-text-action" disabled="@(_selected.Count == 0)" @onclick="() => UpdateAsync(false)">收藏</button>
+                    <button type="button" class="lv-text-action" disabled="@(_selected.Count == 0)" @onclick="() => UpdateAsync(false, false)">取消收藏</button>
+                    <button type="button" class="lv-text-action danger" disabled="@(_selected.Count == 0)" @onclick="() => UpdateAsync(true)">移到回收站</button>
+                }
+                @if (_selectionMessage is not null) { <span role="status">@_selectionMessage</span> }
+            </div>
+        }
+        <div class="lv-archive @(_months.Count > 1 ? "with-months" : "")">
+            @if (_months.Count > 1)
+            {
+                <TimelineMonths Months="_months" />
+            }
+            @if (_events.Count == 0)
+            {
+                <div class="lv-empty-state">
+                    <Icon Name="sparkles" Size="36" />
+                    <h3>@(_visibleCount == 0 ? "故事才刚刚开始" : "没有符合条件的回忆")</h3>
+                    <p>@(_visibleCount == 0 ? "记录第一次见面、第一次牵手，或任何你想留住的瞬间。" : "试试其他关键词，或调整阶段、日期和心情筛选。")</p>
+                    @if (_visibleCount == 0)
+                    {
+                        <button type="button" class="lv-button primary" @onclick="OnNew">写下第一条回忆</button>
+                    }
+                    else
+                    {
+                        <button type="button" class="lv-button ghost" @onclick="ClearFilters">清除筛选</button>
+                    }
+                </div>
+            }
+            else
+            {
+                <div class="lv-timeline-list">
+                    @foreach (var item in _events)
+                    {
+                        var stage = State.Data.Stages.FirstOrDefault(candidate => candidate.Id == item.StageId);
+                        var cover = item.Photos.OrderBy(photo => photo.SortOrder).FirstOrDefault(photo => photo.IsCover)
+                            ?? item.Photos.OrderBy(photo => photo.SortOrder).FirstOrDefault();
+                        <div @key="item.Id" id="memory-@item.Id" class="lv-event-card @(_selected.ContainsKey(item.Id) ? "is-selected" : "")" role="@(_selecting ? "checkbox" : "article")" aria-checked="@(_selecting ? _selected.ContainsKey(item.Id).ToString().ToLowerInvariant() : null)" @onclick="() => Activate(item)" tabindex="0" @onkeydown="e => OnCardKey(e, item)">
+                            <div class="lv-event-date">
+                                <strong>@item.OccurredOn.Day</strong>
+                                <span>@item.OccurredOn.ToString("M月")</span>
+                                <small>@item.OccurredOn.ToString("yyyy")</small>
+                            </div>
+                            <div class="lv-event-card-body @(cover is null ? "text-only" : "")">
+                                <div class="lv-event-card-copy">
+                                    <div class="lv-event-card-meta">
+                                        @if (_selecting) { <strong>@(_selected.ContainsKey(item.Id) ? "✓ 已选" : "未选")</strong> }
+                                        @if (item.IsPinned) { <span class="lv-anniversary-label">置顶</span> }
+                                        @if (item.IsFavorite) { <span class="lv-anniversary-label">♥ 收藏</span> }
+                                        @if (stage is not null)
+                                        {
+                                            <span class="lv-stage-pill" style="--stage-color:@stage.Color"><Icon Name="@stage.IconKey" Size="13" /> @stage.Name</span>
+                                        }
+                                        @if (item.IsAnniversary)
+                                        {
+                                            <span class="lv-anniversary-label"><Icon Name="calendar" Size="14" /> 纪念日</span>
+                                        }
+                                        @if (!string.IsNullOrWhiteSpace(item.Location))
+                                        {
+                                            <span class="lv-location"><SearchExcerpt Text="@item.Location" Search="@Filters.Search" /></span>
+                                        }
+                                    </div>
+                                    <h3><SearchExcerpt Text="@item.Title" Search="@Filters.Search" /></h3>
+                                    @if (!string.IsNullOrWhiteSpace(item.Story))
+                                    {
+                                        <p><SearchExcerpt Text="@item.Story" Search="@Filters.Search" Limit="92" /></p>
+                                    }
+                                    @if (item.MoodTags.Count > 0)
+                                    {
+                                        <div class="lv-card-moods">@string.Join(" · ", item.MoodTags)</div>
+                                    }
+                                </div>
+                                @if (cover is not null)
                                 {
-                                    <span class="lv-stage-pill" style="--stage-color:@stage.Color"><Icon Name="@stage.IconKey" Size="13" /> @stage.Name</span>
-                                }
-                                @if (!string.IsNullOrWhiteSpace(item.Location))
-                                {
-                                    <span class="lv-location">@(State.Data.Preferences.PrivacyMode ? "地点已隐藏" : item.Location)</span>
+                                    <div class="lv-event-card-cover">
+                                        <CoverImage Photo="@cover" Thumbnail="true" />
+                                        @if (item.Photos.Count > 1)
+                                        {
+                                            <span class="lv-photo-count"><Icon Name="image" Size="13" /> @item.Photos.Count</span>
+                                        }
+                                    </div>
                                 }
                             </div>
-                            <h3>@(State.Data.Preferences.PrivacyMode ? "回忆已隐藏" : item.Title)</h3>
-                            <p>@(State.Data.Preferences.PrivacyMode ? "退出隐私模式后查看这段回忆。" : Truncate(item.Story, 92))</p>
-                            @if (!State.Data.Preferences.PrivacyMode && item.MoodTags.Count > 0)
-                            {
-                                <div class="lv-card-moods">@string.Join(" · ", item.MoodTags)</div>
-                            }
                         </div>
-                        <div class="lv-event-card-cover">
-                            <CoverImage Photo="@cover" />
-                            @if (item.Photos.Count > 1)
-                            {
-                                <span class="lv-photo-count"><Icon Name="image" Size="13" /> @item.Photos.Count</span>
-                            }
-                        </div>
-                    </div>
-                </article>
+                    }
+                </div>
             }
         </div>
     }
 </div>
 
 @code {
+    [Parameter] public bool ShowDrafts { get; set; }
+    [Parameter] public EventCallback OnExitPrivacy { get; set; }
     [Parameter] public EventCallback OnNew { get; set; }
     [Parameter] public EventCallback<string> OnOpen { get; set; }
 
+    private bool _filtersOpen { get => Filters.PanelOpen; set => Filters.PanelOpen = value; }
+    private Dictionary<DateOnly, int> _months = [];
+
+    private string DateDescription => Filters.SelectedMonth is { } month
+        ? month.ToString("yyyy 年 M 月")
+        : $"{Filters.From?.ToString("yyyy/M/d") ?? "最早"} 至 {Filters.To?.ToString("yyyy/M/d") ?? "今天"}";
+
+    private void SwapDates()
+    {
+        (Filters.From, Filters.To) = (Filters.To, Filters.From);
+        Filters.NotifyChanged();
+    }
+    private int _visibleCount;
+    private int _photoCount;
     private IReadOnlyList<RelationshipEvent> _events = [];
+
+    private string StoryHeading
+    {
+        get
+        {
+            var profile = State.Data.Profile;
+            if (State.Data.Preferences.PrivacyMode || string.IsNullOrWhiteSpace(profile.PartnerOneName)
+                || string.IsNullOrWhiteSpace(profile.PartnerTwoName)) return "我们的故事";
+            return $"{profile.PartnerOneName} & {profile.PartnerTwoName} 的故事";
+        }
+    }
 
     private string FilterDescription
     {
         get
         {
             var parts = new List<string>();
+            if (Filters.IsActive)
+                parts.Add($"找到 {_events.Count} 条回忆");
+            if (Filters.FavoritesOnly) parts.Add("收藏");
+            if (Filters.PhotosOnly) parts.Add("有照片");
+            if (Filters.Location.Trim().Length > 0) parts.Add(Filters.Location.Trim());
             if (Filters.StageId is not null)
             {
                 var stage = State.Data.Stages.FirstOrDefault(item => item.Id == Filters.StageId);
                 if (stage is not null) parts.Add(stage.Name);
             }
-            if (Filters.From is not null || Filters.To is not null)
-                parts.Add("指定日期范围");
             if (Filters.Moods.Count > 0) parts.Add(string.Join("、", Filters.Moods));
             return parts.Count == 0 ? "所有值得记住的瞬间" : string.Join(" · ", parts);
         }
@@ -132,11 +252,9 @@
     protected override void OnInitialized()
     {
         State.Changed += OnStateChanged;
-        Filters.Changed += OnFilterChanged;
+        Filters.Changed += OnStateChanged;
         Rebuild();
     }
-
-    protected override void OnParametersSet() => Rebuild();
 
     private void OnStateChanged() => InvokeAsync(() =>
     {
@@ -144,26 +262,43 @@
         StateHasChanged();
     });
 
-    private void OnFilterChanged() => InvokeAsync(() =>
-    {
-        Rebuild();
-        StateHasChanged();
-    });
-
     private void Rebuild()
     {
-        var query = State.VisibleEvents.Where(Filters.Matches);
-        query = Filters.Sort == "ascending"
+        var visible = State.VisibleEvents;
+        _visibleCount = visible.Count;
+        _photoCount = visible.Sum(item => item.Photos.Count);
+        if (State.Data.Preferences.PrivacyMode)
+        {
+            _filtersOpen = _selecting = false;
+            _selected.Clear();
+            _selectionMessage = null;
+            _events = [];
+            _months.Clear();
+            return;
+        }
+
+        var matches = visible.Where(Filters.MatchesContent).ToList();
+        var ascending = State.Data.Preferences.TimelineSort == "ascending";
+        var months = matches.GroupBy(item => new DateOnly(item.OccurredOn.Year, item.OccurredOn.Month, 1));
+        _months = (ascending ? months.OrderBy(group => group.Key) : months.OrderByDescending(group => group.Key))
+            .ToDictionary(group => group.Key, group => group.Count());
+        var query = matches.Where(Filters.MatchesDate);
+        _events = (ascending
             ? query.OrderBy(item => item.OccurredOn).ThenBy(item => item.CreatedAt)
-            : query.OrderByDescending(item => item.OccurredOn).ThenByDescending(item => item.CreatedAt);
-        _events = query.ToList();
+            : query.OrderByDescending(item => item.OccurredOn).ThenByDescending(item => item.CreatedAt)).OrderByDescending(item => item.IsPinned).ToList();
+        if (_events.Count == 0) _selecting = false;
+        if (_selected.Count == 0) return;
+        var shown = _events.Select(e => e.Id).ToHashSet();
+        foreach (var id in _selected.Keys.Where(id => !shown.Contains(id)).ToList()) _selected.Remove(id);
     }
 
-    private void ToggleSort()
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        Filters.Sort = Filters.Sort == "ascending" ? "descending" : "ascending";
-        State.Data.Preferences.TimelineSort = Filters.Sort;
-        Filters.NotifyChanged();
+        if (firstRender && Filters.FocusEventId is { } id)
+        {
+            Filters.FocusEventId = null;
+            await JS.InvokeVoidAsync("loveevo.focusMemory", id);
+        }
     }
 
     private void ClearFilters() => Filters.Clear();
@@ -171,12 +306,41 @@
     public void Dispose()
     {
         State.Changed -= OnStateChanged;
-        Filters.Changed -= OnFilterChanged;
+        Filters.Changed -= OnStateChanged;
     }
 
-    private static string Truncate(string value, int length) =>
-        string.IsNullOrWhiteSpace(value) ? "这一刻，值得被记住。" : value.Length <= length ? value : value[..length] + "…";
+    private bool _selecting;
+    private string? _selectionMessage;
+    private readonly Dictionary<string, RelationshipEvent> _selected = [];
 
-    private Task OnCardKey(KeyboardEventArgs args, string id) =>
-        args.Key == "Enter" || args.Key == " " ? OnOpen.InvokeAsync(id) : Task.CompletedTask;
+    private void ToggleSelection()
+    {
+        _selecting = !_selecting;
+        _selected.Clear();
+        _selectionMessage = null;
+    }
+
+    private async Task UpdateAsync(bool trash, bool favorite = true)
+    {
+        var items = _selected.Values.ToArray();
+        if (trash && !await Dialogs.ConfirmAsync("批量删除", $"将已选的 {items.Length} 条回忆移到回收站？", "移到回收站", true)) return;
+        try
+        {
+            await State.UpdateSelectionAsync(items, trash, favorite);
+            _selected.Clear();
+            _selecting = false;
+            _selectionMessage = trash ? $"已将 {items.Length} 条回忆移到回收站" : $"已更新 {items.Length} 条回忆";
+        }
+        catch (Exception ex) { _selectionMessage = ex.Message; _selected.Clear(); }
+    }
+
+    private Task Activate(RelationshipEvent item)
+    {
+        if (!_selecting) return OnOpen.InvokeAsync(item.Id);
+        if (!_selected.Remove(item.Id)) _selected.Add(item.Id, item);
+        return Task.CompletedTask;
+    }
+
+    private Task OnCardKey(KeyboardEventArgs args, RelationshipEvent item) =>
+        args.Key == "Enter" || args.Key == " " ? Activate(item) : Task.CompletedTask;
 }

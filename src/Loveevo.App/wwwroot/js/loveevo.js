@@ -35,13 +35,14 @@ function transactionDone(transaction) {
     });
 }
 
-function notifyChanged() {
+function notifyChanged(type = 'data-changed') {
     try {
         const channel = new BroadcastChannel('loveevo');
-        channel.postMessage({ type: 'data-changed', at: Date.now() });
+        channel.postMessage({ type, at: Date.now() });
         channel.close();
     } catch {
-        // BroadcastChannel is optional; storage remains usable without it.
+        // Use only a change signal, never personal data, for older browsers.
+        try { localStorage.setItem(DB_NAME, String(Date.now()) + Math.random()); } catch { }
     }
 }
 
@@ -71,39 +72,128 @@ async function loadData() {
     return await requestResult(transaction.objectStore('meta').get(META_KEY)) ?? null;
 }
 
-async function commitData(data, photosToPut, photosToDelete, replaceAll, expectedRevision, layoutToSave) {
-    const run = async () => {
-        const database = await openDatabase();
-        const readTransaction = database.transaction('meta', 'readonly');
-        const current = await requestResult(readTransaction.objectStore('meta').get(META_KEY)) ?? null;
-        if (expectedRevision !== null && expectedRevision !== undefined && (current?.revision ?? 0) !== expectedRevision) {
-            return 'conflict';
+// Drafts are local to this database. Keep binary previews separate so that
+// listing drafts and saving keystrokes never have to read or rewrite images.
+const DRAFT_KEY = 'draft:';
+const PREVIEW_KEY = 'draft-photos:';
+const RESET_KEY = 'last-replacement';
+const draftRange = () => IDBKeyRange.bound(DRAFT_KEY, DRAFT_KEY + '\uffff');
+
+async function listDrafts() {
+    const db = await openDatabase();
+    const meta = db.transaction('meta', 'readonly').objectStore('meta');
+    const drafts = await requestResult(meta.getAll(draftRange()));
+    return drafts.map(({ id, version, item, savedAt }) => ({
+        id, version, title: item.title, photoCount: item.photos.length, savedAt
+    }));
+}
+
+async function readDraft(id) {
+    const db = await openDatabase();
+    const meta = db.transaction('meta', 'readonly').objectStore('meta');
+    const draft = await requestResult(meta.get(DRAFT_KEY + id));
+    if (!draft) return null;
+    draft.previews = await requestResult(meta.get(PREVIEW_KEY + id)) ?? {};
+    return draft;
+}
+
+function removeDraft(meta, id) {
+    meta.delete(DRAFT_KEY + id);
+    meta.delete(PREVIEW_KEY + id);
+}
+
+async function discardDraft(id, version) {
+    const db = await openDatabase();
+    const tx = db.transaction('meta', 'readwrite');
+    const meta = tx.objectStore('meta');
+    const current = await requestResult(meta.get(DRAFT_KEY + id));
+    if (!current || current.version !== version) return false;
+    removeDraft(meta, id);
+    await transactionDone(tx);
+    notifyChanged('draft-changed');
+    return true;
+}
+
+async function writeDraft(draft, expectedVersion, previews, baseRevision) {
+    const db = await openDatabase();
+    const tx = db.transaction('meta', 'readwrite');
+    const meta = tx.objectStore('meta');
+    const previous = await requestResult(meta.get(DRAFT_KEY + draft.id));
+    if ((previous?.version ?? null) !== expectedVersion) return false;
+    if ((await requestResult(meta.get(RESET_KEY)) ?? 0) > baseRevision) return false;
+    if (!draft.isNew) {
+        const data = await requestResult(meta.get(META_KEY));
+        if (!data?.events.some(item => item.id === draft.item.id && !item.deletedAt)) return false;
+    }
+    try {
+        meta.put(draft, DRAFT_KEY + draft.id);
+        if (previews != null) meta.put(previews, PREVIEW_KEY + draft.id);
+    } catch (error) {
+        tx.abort();
+        throw error;
+    }
+    await transactionDone(tx);
+    notifyChanged('draft-changed');
+    return true;
+}
+
+async function commitData(data, photosToPut, photosToDelete, replaceAll, expectedRevision, layoutToSave, draft, restore) {
+    // IndexedDB serializes overlapping read/write transactions, even without Web Locks.
+    // Prepare blobs first so decoding errors cannot leave a partially queued write.
+    const records = (photosToPut ?? []).map(item => ({
+        id: item.id,
+        blob: new Blob([base64ToBytes(item.data)], { type: item.contentType }),
+        contentType: item.contentType,
+        savedAt: new Date().toISOString()
+    }));
+    const database = await openDatabase();
+    const transaction = database.transaction(['meta', 'photos'], 'readwrite');
+    const meta = transaction.objectStore('meta');
+    const photos = transaction.objectStore('photos');
+    const current = await requestResult(meta.get(META_KEY));
+    const revision = current?.revision ?? 0;
+    if (expectedRevision != null && revision !== expectedRevision) return 'conflict';
+
+    if (draft) {
+        if ((await requestResult(meta.get(RESET_KEY)) ?? 0) > draft.baseRevision) return 'draft-conflict';
+        const saved = await requestResult(meta.get(DRAFT_KEY + draft.id));
+        if ((saved?.version ?? null) !== (draft.version ?? null)) return 'draft-conflict';
+    }
+    if (replaceAll && restore?.expected) {
+        const entries = await requestResult(meta.getAll(draftRange()));
+        if (entries.length !== Object.keys(restore.expected).length ||
+            entries.some(d => restore.expected[d.id] !== d.version)) return 'conflict';
+    }
+    const removed = new Set();
+    if (!replaceAll && current?.events.length > data.events.length) {
+        const retained = new Set(data.events.map(item => item.id));
+        for (const entry of await requestResult(meta.getAll(draftRange()))) {
+            if (!entry.isNew && !retained.has(entry.item.id)) removed.add(entry.id);
         }
-        const transaction = database.transaction(['meta', 'photos'], 'readwrite');
-        const meta = transaction.objectStore('meta');
-        const photos = transaction.objectStore('photos');
+    }
+    try {
         if (replaceAll) {
             meta.clear();
             photos.clear();
+            meta.put(revision + 1, RESET_KEY);
+            for (const { previews, ...entry } of restore?.items ?? []) {
+                meta.put(entry, DRAFT_KEY + entry.id);
+                if (previews) meta.put(previews, PREVIEW_KEY + entry.id);
+            }
         }
-        data.revision = (current?.revision ?? 0) + 1;
-        meta.put(data, META_KEY);
-        if (layoutToSave !== null && layoutToSave !== undefined) meta.put(layoutToSave, LAYOUT_KEY);
-        for (const item of photosToPut ?? []) {
-            const bytes = base64ToBytes(item.data);
-            photos.put({
-                id: item.id,
-                blob: new Blob([bytes], { type: item.contentType }),
-                contentType: item.contentType,
-                savedAt: new Date().toISOString()
-            });
-        }
+        if (draft) removeDraft(meta, draft.id);
+        for (const id of removed) removeDraft(meta, id);
+        meta.put({ ...data, revision: revision + 1 }, META_KEY);
+        if (layoutToSave != null) meta.put(layoutToSave, LAYOUT_KEY);
+        for (const record of records) photos.put(record);
         for (const id of photosToDelete ?? []) photos.delete(id);
-        await transactionDone(transaction);
-        notifyChanged();
-        return 'ok';
-    };
-    return navigator.locks ? navigator.locks.request('loveevo-write', run) : run();
+    } catch (error) {
+        transaction.abort();
+        throw error;
+    }
+    await transactionDone(transaction);
+    notifyChanged();
+    return revision + 1;
 }
 
 async function getPhotoBytes(photoId) {
@@ -145,18 +235,6 @@ async function saveLayout(xml) {
     await transactionDone(transaction);
 }
 
-async function clearAll() {
-    const run = async () => {
-        const database = await openDatabase();
-        const transaction = database.transaction(['meta', 'photos'], 'readwrite');
-        transaction.objectStore('meta').clear();
-        transaction.objectStore('photos').clear();
-        await transactionDone(transaction);
-        notifyChanged();
-    };
-    return navigator.locks ? navigator.locks.request('loveevo-write', run) : run();
-}
-
 async function compressImage(base64, contentType, maxDimension = 1600) {
     const blob = new Blob([base64ToBytes(base64)], { type: contentType });
     const bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
@@ -186,8 +264,36 @@ async function compressImage(base64, contentType, maxDimension = 1600) {
     };
 }
 
-function downloadFile(base64, fileName, contentType) {
-    const bytes = base64ToBytes(base64);
+// LV01 | 16-byte salt | 12-byte IV | authenticated ZIP and GCM tag.
+// Keep the KDF parameters fixed for this version and authenticate the entire header.
+async function protectBackup(bytes, password, decrypt) {
+    const magic = new TextEncoder().encode('LV01');
+    if (decrypt && !magic.every((b, i) => b === bytes[i])) {
+        if (bytes[0] === 80 && bytes[1] === 75) return bytes;
+        throw new Error('请选择 Loveevo ZIP 或加密备份。');
+    }
+    if (!password) throw new Error('请勾选密码保护并输入备份密码。');
+    if (!crypto.subtle) throw new Error('此环境不支持加密备份。');
+    const header = decrypt ? bytes.slice(0, 32) : crypto.getRandomValues(new Uint8Array(32));
+    header.set(magic);
+    const material = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey({
+        name: 'PBKDF2', salt: header.slice(4, 20), iterations: 600000, hash: 'SHA-256'
+    }, material, { name: 'AES-GCM', length: 256 }, false, [decrypt ? 'decrypt' : 'encrypt']);
+    const params = { name: 'AES-GCM', iv: header.slice(20), additionalData: header };
+    if (decrypt) {
+        try { return new Uint8Array(await crypto.subtle.decrypt(params, key, bytes.subarray(32))); }
+        catch { throw new Error('密码错误或备份已损坏。'); }
+    }
+    const ciphertext = await crypto.subtle.encrypt(params, key, bytes);
+    const result = new Uint8Array(32 + ciphertext.byteLength);
+    result.set(header);
+    result.set(new Uint8Array(ciphertext), 32);
+    return result;
+}
+
+function downloadFile(bytes, fileName, contentType) {
+    if (typeof bytes === 'string') bytes = base64ToBytes(bytes);
     const url = URL.createObjectURL(new Blob([bytes], { type: contentType }));
     const anchor = document.createElement('a');
     anchor.href = url;
@@ -199,7 +305,8 @@ function downloadFile(base64, fileName, contentType) {
 }
 
 function connect(callback) {
-    const channel = 'BroadcastChannel' in window ? new BroadcastChannel('loveevo') : null;
+    let channel;
+    try { channel = new BroadcastChannel('loveevo'); } catch { }
     if (channel) channel.onmessage = event => callback.invokeMethodAsync('OnDataChanged', event.data);
     const onStorage = event => {
         if (event.key === DB_NAME || event.key === null) callback.invokeMethodAsync('OnDataChanged', { type: 'storage' });
@@ -213,20 +320,15 @@ function connect(callback) {
     };
 }
 
+const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
 function setTheme(theme) {
     const root = document.documentElement;
-    root.dataset.theme = theme === 'system'
-        ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
-        : theme;
-    const media = window.matchMedia('(prefers-color-scheme: dark)');
-    const listener = () => {
-        if (root.dataset.themePreference === 'system') {
-            root.dataset.theme = media.matches ? 'dark' : 'light';
-        }
-    };
     root.dataset.themePreference = theme;
-    media.addEventListener('change', listener);
+    root.dataset.theme = theme === 'system' ? (systemTheme.matches ? 'dark' : 'light') : theme;
 }
+systemTheme.addEventListener?.('change', () => {
+    if (document.documentElement.dataset.themePreference === 'system') setTheme('system');
+});
 
 function reloadForUpdate() {
     navigator.serviceWorker?.getRegistrations().then(registrations => {
@@ -356,9 +458,158 @@ function drawDonutChart(canvas, items) {
     context.fillText('条记录', centerX, centerY + 16);
 }
 
+// Keep a bounded cache of small previews in this page only.
+const thumbnailCache = new Map();
+const thumbnailJobs = new WeakMap();
+const watchedThumbnails = new Map();
+let nextThumbnailId = 0;
+let thumbnailGeneration = 0;
+async function loadThumbnail(image) {
+    const job = thumbnailJobs.get(image);
+    if (!job || !image.isConnected) return;
+    const { id, hash } = job;
+    const key = id + ':' + hash;
+    const generation = thumbnailGeneration;
+    let url = thumbnailCache.get(key);
+    if (!url) {
+        const db = await openDatabase();
+        const record = await requestResult(db.transaction('photos').objectStore('photos').get(id));
+        if (!record || thumbnailJobs.get(image) !== job) return;
+        try {
+            const bitmap = await createImageBitmap(record.blob);
+            try {
+                const scale = Math.min(1, 440 / Math.max(bitmap.width, bitmap.height));
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+                canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+                canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+                url = canvas.toDataURL('image/webp', 0.8);
+            } finally { bitmap.close(); }
+            if (generation !== thumbnailGeneration) return;
+            thumbnailCache.set(key, url);
+            if (thumbnailCache.size > 80) thumbnailCache.delete(thumbnailCache.keys().next().value);
+        } catch { url = await getPhotoDataUrl(id); }
+    }
+    if (url && generation === thumbnailGeneration && thumbnailJobs.get(image) === job && image.isConnected)
+        image.src = url;
+}
+const thumbnailObserver = typeof IntersectionObserver === 'undefined' ? null :
+    new IntersectionObserver(entries => {
+        for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            thumbnailObserver.unobserve(entry.target);
+            loadThumbnail(entry.target).catch(() => entry.target.removeAttribute('src'));
+        }
+    }, { rootMargin: '240px' });
+
+function previewGestures(dialog) {
+    const area = dialog.querySelector('.lv-preview-image');
+    const points = new Map();
+    let scale, x, y, start, base, distance, pinched;
+    function render() {
+        const limitX = area.clientWidth * (scale - 1) / 2;
+        const limitY = area.clientHeight * (scale - 1) / 2;
+        x = Math.max(-limitX, Math.min(limitX, x));
+        y = Math.max(-limitY, Math.min(limitY, y));
+        area.style.setProperty('--photo-transform', 'translate(' + x + 'px,' + y + 'px) scale(' + scale + ')');
+    }
+    function reset() { points.clear(); x = y = 0; scale = 1; render(); }
+    area.resetZoom = reset;
+    reset();
+    function span() {
+        const [a, b] = points.values();
+        return Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY));
+    }
+    area.onpointerdown = e => {
+        if (e.button !== 0) return;
+        area.setPointerCapture(e.pointerId);
+        points.set(e.pointerId, e);
+        if (points.size === 1) { start = e; pinched = false; }
+        else { pinched = true; base = scale; distance = span(); }
+    };
+    area.onpointermove = e => {
+        const last = points.get(e.pointerId);
+        if (!last) return;
+        points.set(e.pointerId, e);
+        if (points.size >= 2) scale = Math.min(5, Math.max(1, base * span() / distance));
+        else if (scale > 1) { x += e.clientX - last.clientX; y += e.clientY - last.clientY; }
+        render();
+    };
+    area.onpointerup = e => {
+        if (!points.delete(e.pointerId) || pinched || scale > 1) return;
+        const dx = e.clientX - start.clientX;
+        if (Math.abs(dx) > Math.max(48, Math.abs(e.clientY - start.clientY) * 1.5))
+            dialog.querySelector(dx < 0 ? 'footer button:last-child' : 'footer button:first-child').click();
+    };
+    area.onpointercancel = () => points.clear();
+    area.ondblclick = () => { scale = scale === 1 ? 2 : 1; render(); };
+    dialog.zoomPhoto = () => { scale = scale === 1 ? 2 : 1; render(); };
+}
+
 window.getLoveevo = () => window.loveevo;
 
 window.loveevo = {
+    showConfirmation(dialog) {
+        if (dialog.open) return;
+        // Resolve cancellation synchronously. A delayed close event from an old
+        // prompt must never dismiss a second prompt opened by the same keypress.
+        dialog.oncancel = event => {
+            event.preventDefault();
+            dialog.querySelector('button').click();
+        };
+        dialog.addEventListener('click', event => {
+            if (event.target.closest('button')) dialog.close();
+        });
+        dialog.showModal();
+    },
+    watchThumbnail(image, id, hash) {
+        image.removeAttribute('src');
+        thumbnailJobs.set(image, { id, hash });
+        const token = ++nextThumbnailId;
+        watchedThumbnails.set(token, image);
+        if (thumbnailObserver) thumbnailObserver.observe(image);
+        else loadThumbnail(image).catch(() => image.removeAttribute('src'));
+        return token;
+    },
+    releaseThumbnail(token) {
+        // The DOM node can already be detached when Blazor disposes a card.
+        const image = watchedThumbnails.get(token);
+        if (!image) return;
+        watchedThumbnails.delete(token);
+        thumbnailJobs.delete(image);
+        thumbnailObserver?.unobserve(image);
+    },
+    clearThumbnails() { thumbnailGeneration++; thumbnailCache.clear(); },
+    showPreview(dialog) { previewGestures(dialog); dialog.showModal(); },
+    resetZoom(dialog) { dialog.querySelector('.lv-preview-image').resetZoom?.(); },
+    zoomPhoto(dialog) { dialog.zoomPhoto(); },
+    closePreview(dialog) { dialog.close(); },
+    pageOffset() { return document.querySelector('.lv-timeline-page')?.scrollTop ?? 0; },
+    restorePosition(offset, id) {
+        requestAnimationFrame(() => {
+            const page = document.querySelector('.lv-timeline-page');
+            if (!page) return;
+            page.scrollTop = offset;
+            document.getElementById('memory-' + id)?.focus({ preventScroll: true });
+        });
+    },
+    focusMemory(id) {
+        const card = document.getElementById('memory-' + id);
+        card?.focus({ preventScroll: true });
+        card?.scrollIntoView({ block: 'center' });
+    },
+    async snapshotDrafts() {
+        const db = await openDatabase();
+        const meta = db.transaction('meta').objectStore('meta');
+        const entries = await requestResult(meta.getAll(draftRange()));
+        return Promise.all(entries.map(async draft => ({
+            ...draft, previews: await requestResult(meta.get(PREVIEW_KEY + draft.id)) ?? {}
+        })));
+    },
+    listDrafts,
+    readDraft,
+    discardDraft,
+    writeDraft,
     loadData,
     commitData,
     getPhotoBytes,
@@ -366,9 +617,18 @@ window.loveevo = {
     getStorageUsage,
     getLayout,
     saveLayout,
-    clearAll,
     compressImage,
     downloadFile,
+    protectBackup,
+    async backupTime(timestamp) {
+        const db = await openDatabase();
+        const tx = db.transaction('meta', timestamp ? 'readwrite' : 'readonly');
+        const meta = tx.objectStore('meta');
+        if (!timestamp) return (await requestResult(meta.get('last-export'))) ?? null;
+        meta.put(timestamp, 'last-export');
+        await transactionDone(tx);
+        return timestamp;
+    },
     connect,
     setTheme,
     reloadForUpdate,

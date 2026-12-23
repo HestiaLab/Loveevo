@@ -16,6 +16,7 @@ builder.Services.AddScoped<BrowserStore>();
 builder.Services.AddScoped<ILoveevoStore>(provider => provider.GetRequiredService<BrowserStore>());
 builder.Services.AddScoped<LoveevoState>();
 builder.Services.AddScoped<ImageService>();
+builder.Services.AddScoped<MemoryDrafts>();
 builder.Services.AddScoped<BackupService>();
 builder.Services.AddScoped<TimelineFilterState>();
 builder.Services.AddScoped<EditorDirtyRegistry>();

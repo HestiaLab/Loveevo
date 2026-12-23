@@ -1,14 +1,24 @@
 @using Loveevo.App.Services
 @inject BrowserStore Store
+@inject IJSRuntime JS
+@implements IAsyncDisposable
 @inject LoveevoState State
 
 @if (State.Data.Preferences.PrivacyMode)
 {
     <div class="lv-cover-fallback"><Icon Name="lock" Size="24" /></div>
 }
+else if (PreviewUrl is not null)
+{
+    <img class="lv-cover-image" src="@PreviewUrl" alt="待保存照片" draggable="false" />
+}
+else if (Thumbnail && Photo is not null)
+{
+    <img @ref="_image" class="lv-cover-image" alt="@Alt" draggable="false" />
+}
 else if (!string.IsNullOrWhiteSpace(_url))
 {
-    <img class="lv-cover-image" src="@_url" alt="" loading="lazy" />
+    <img class="lv-cover-image" src="@_url" alt="@Alt" loading="lazy" draggable="false" />
 }
 else
 {
@@ -17,11 +27,43 @@ else
 
 @code {
     [Parameter] public EventPhoto? Photo { get; set; }
+    [Parameter] public string? PreviewUrl { get; set; }
+    [Parameter] public string Alt { get; set; } = "";
 
+    [Parameter] public bool Thumbnail { get; set; }
+    private ElementReference _image;
+    private long? _watching;
+    private string? _key;
     private string? _url;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var key = Thumbnail && Photo is not null && !State.Data.Preferences.PrivacyMode ? Photo.Id + ":" + Photo.Sha256 : null;
+        if (_key == key) return;
+        await ReleaseAsync();
+        if (key is null) return;
+        _key = key;
+        _watching = await JS.InvokeAsync<long>("loveevo.watchThumbnail", _image, Photo!.Id, Photo.Sha256);
+    }
+
+    private async ValueTask ReleaseAsync()
+    {
+        if (_watching is { } token) await JS.InvokeVoidAsync("loveevo.releaseThumbnail", token);
+        _watching = null;
+        _key = null;
+    }
+
+    public ValueTask DisposeAsync() => ReleaseAsync();
+    private EventPhoto? _requested;
 
     protected override async Task OnParametersSetAsync()
     {
-        _url = State.Data.Preferences.PrivacyMode || Photo is null ? null : await Store.GetPhotoDataUrlAsync(Photo.Id);
+        var photo = Thumbnail || State.Data.Preferences.PrivacyMode || PreviewUrl is not null ? null : Photo;
+        if (_requested == photo) return;
+        _requested = photo;
+        _url = null;
+        if (photo is null) return;
+        var url = await Store.GetPhotoDataUrlAsync(photo.Id);
+        if (_requested == photo && !State.Data.Preferences.PrivacyMode) _url = url;
     }
 }

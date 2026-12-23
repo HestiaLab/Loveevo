@@ -3,6 +3,12 @@
 @inject DialogService Dialogs
 @implements IDisposable
 
+@if (State.Data.Preferences.PrivacyMode)
+{
+    <PrivacyNotice Title="阶段已隐藏" />
+    return;
+}
+
 <div class="lv-tool-panel stage-panel">
     <header class="lv-panel-heading">
         <div><span class="lv-eyebrow">关系目录</span><h2>阶段</h2></div>
@@ -17,6 +23,18 @@
                 <label class="lv-field"><span>图标</span><select @bind="_editing.IconKey"><option value="heart">爱心</option><option value="coffee">咖啡</option><option value="hand">牵手</option><option value="hug">拥抱</option><option value="sparkles">闪光</option><option value="calendar">日历</option><option value="image">照片</option></select></label>
                 <label class="lv-field"><span>颜色</span><input type="color" @bind="_editing.Color" /></label>
             </div>
+            @if (State.Data.Stages.Any(stage => stage.Id == _editing.Id))
+            {
+                <label class="lv-field">
+                    <span>显示顺序</span>
+                    <select @bind="_editing.SortOrder">
+                        @for (var index = 0; index < State.Data.Stages.Count; index++)
+                        {
+                            <option value="@index">第 @(index + 1) 位</option>
+                        }
+                    </select>
+                </label>
+            }
             @if (!string.IsNullOrWhiteSpace(_error)) { <p class="lv-field-error">@_error</p> }
             <div class="lv-inline-actions">
                 <button type="button" class="lv-button primary small" @onclick="SaveStageAsync">保存</button>
@@ -46,12 +64,13 @@
             </div>
         }
     </nav>
-    <p class="lv-panel-hint">拖动阶段可调整顺序，右键或点击铅笔可编辑。</p>
+    <p class="lv-panel-hint">选择铅笔编辑阶段，拖动阶段可调整顺序。</p>
 </div>
 
 @code {
     private RelationshipStage? _editing;
     private string? _dragStageId;
+    private int _initialOrder;
     private string _error = string.Empty;
 
     protected override void OnInitialized() => State.Changed += OnStateChanged;
@@ -66,6 +85,7 @@
 
     private void NewStage()
     {
+        _initialOrder = State.Data.Stages.Count;
         _editing = new RelationshipStage { Name = string.Empty, IconKey = "heart", Color = "#d97793", SortOrder = State.Data.Stages.Count };
         _error = string.Empty;
     }
@@ -73,6 +93,7 @@
     private void EditStage(RelationshipStage stage)
     {
         _editing = System.Text.Json.JsonSerializer.Deserialize<RelationshipStage>(System.Text.Json.JsonSerializer.Serialize(stage))!;
+        _initialOrder = stage.SortOrder;
         _error = string.Empty;
     }
 
@@ -83,7 +104,7 @@
         if (_editing is null) return;
         try
         {
-            await State.SaveStageAsync(_editing);
+            await State.SaveStageAsync(_editing, _editing.SortOrder != _initialOrder ? _editing.SortOrder : null);
             _editing = null;
         }
         catch (Exception ex)
@@ -100,6 +121,7 @@
         try
         {
             await State.DeleteStageAsync(_editing.Id);
+            if (Filters.StageId == _editing.Id) SelectStage(null);
             _editing = null;
         }
         catch (Exception ex)

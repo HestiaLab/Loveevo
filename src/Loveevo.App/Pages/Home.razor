@@ -1,13 +1,16 @@
 ﻿@page "/"
+@page "/album"
+@page "/anniversaries"
 @using Microsoft.Extensions.Localization
 @using Loveevo.App.Localization
 @inject LoveevoState State
+@inject IJSRuntime JS
 @inject TimelineFilterState Filters
 @inject IStringLocalizer<LoveevoStrings> Text
 @inject NavigationManager Navigation
 @implements IDisposable
 
-<PageTitle>Loveevo · 我们的关系纪念册</PageTitle>
+<PageTitle>Loveevo · @(Section switch { "album" => "相册", "anniversaries" => "纪念日", _ => "我们的关系纪念册" })</PageTitle>
 
 @if (!State.Data.Preferences.OnboardingCompleted)
 {
@@ -15,47 +18,86 @@
 }
 else
 {
-<div class="lv-timeline-page @(State.Data.Preferences.PrivacyMode ? "privacy-on" : "")">
+<div @key="Section" class="lv-timeline-page @(State.Data.Preferences.PrivacyMode ? "privacy-on" : "")">
     <header class="lv-page-header">
         <div class="lv-brand"><span class="lv-brand-mark"><Icon Name="heart" Size="18" /></span><strong>@Text["AppName"]</strong><span>@Text["AppTagline"]</span></div>
-        <nav class="lv-page-nav" aria-label="主导航">
-            <NavLink href="/" Match="NavLinkMatch.All" class="active"><Icon Name="heart" Size="15" /> 时间线</NavLink>
-            <NavLink href="/workspace"><Icon Name="layers" Size="15" /> 工作台</NavLink>
-        </nav>
+        <BookNavigation />
         <button type="button" class="lv-icon-button" title="@(State.Data.Preferences.PrivacyMode ? "退出隐私模式" : "开启隐私模式")" aria-label="@Text["PrivacyToggle"]" @onclick="TogglePrivacyAsync"><Icon Name="@(State.Data.Preferences.PrivacyMode ? "eye-off" : "lock")" Size="18" /></button>
     </header>
 
-    <div class="lv-mobile-stage-strip lv-timeline-stage-strip">
-        <button type="button" class="@(Filters.StageId is null ? "active" : "")" @onclick="() => SelectStage(null)">全部</button>
-        @foreach (var stage in State.Data.Stages.OrderBy(item => item.SortOrder))
+    @if (Section == "album")
+    {
+        <Album Data="State.Data" OnOpen="OpenEvent" OnNew="NewEvent" />
+    }
+    else if (Section == "anniversaries")
+    {
+        <Anniversaries Data="State.Data" OnOpen="OpenEvent" />
+    }
+    else
+    {
+        @if (!State.Data.Preferences.PrivacyMode)
         {
-            <button type="button" class="@(Filters.StageId == stage.Id ? "active" : "")" @onclick="() => SelectStage(stage.Id)">@stage.Name</button>
+            <div class="lv-mobile-stage-strip lv-timeline-stage-strip">
+                <button type="button" aria-pressed="@(Filters.StageId is null ? "true" : "false")" class="@(Filters.StageId is null ? "active" : "")" @onclick="() => SelectStage(null)">全部</button>
+                @foreach (var stage in State.Data.Stages.OrderBy(item => item.SortOrder))
+                {
+                    <button type="button" aria-pressed="@(Filters.StageId == stage.Id ? "true" : "false")" class="@(Filters.StageId == stage.Id ? "active" : "")" @onclick="() => SelectStage(stage.Id)">@stage.Name</button>
+                }
+            </div>
         }
-    </div>
 
-    <main>
-        <Timeline OnNew="NewEvent" OnOpen="OpenEvent" />
-    </main>
+        <main>
+            <Timeline ShowDrafts="true" OnNew="NewEvent" OnOpen="OpenEvent" OnExitPrivacy="TogglePrivacyAsync" />
+        </main>
+    }
 </div>
 }
 
 @code {
-    protected override void OnInitialized() => State.Changed += OnStateChanged;
-    public void Dispose() => State.Changed -= OnStateChanged;
+    private string Section => Navigation.ToBaseRelativePath(Navigation.Uri).Split('?', '#')[0].TrimEnd('/').ToLowerInvariant();
+
+    protected override void OnInitialized()
+    {
+        Navigation.LocationChanged += OnLocationChanged;
+        State.Changed += OnStateChanged;
+        Filters.Changed += OnStateChanged;
+    }
+
+    public void Dispose()
+    {
+        Navigation.LocationChanged -= OnLocationChanged;
+        State.Changed -= OnStateChanged;
+        Filters.Changed -= OnStateChanged;
+    }
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs args) => OnStateChanged();
     private void OnStateChanged() => InvokeAsync(StateHasChanged);
 
-    private void NewEvent() => Navigation.NavigateTo("/workspace?new=1");
-    private void OpenEvent(string eventId) => Navigation.NavigateTo($"/workspace?event={Uri.EscapeDataString(eventId)}");
+    private void NewEvent() => Navigation.NavigateTo("workspace?new=1");
+    private string? _renderedSection;
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_renderedSection == Section) return;
+        _renderedSection = Section;
+        if (Filters.ReturnSection == Section && !State.Data.Preferences.PrivacyMode)
+        {
+            Filters.ReturnSection = null;
+            await JS.InvokeVoidAsync("loveevo.restorePosition", Filters.ReturnTop, Filters.ReturnId);
+        }
+    }
+
+    private async Task OpenEvent(string eventId)
+    {
+        Filters.ReturnSection = Section;
+        Filters.ReturnId = eventId;
+        Filters.ReturnTop = await JS.InvokeAsync<double>("loveevo.pageOffset");
+        var source = Section is "album" or "anniversaries" ? $"&from={Section}" : "";
+        Navigation.NavigateTo($"workspace?event={Uri.EscapeDataString(eventId)}{source}");
+    }
     private void SelectStage(string? stageId)
     {
         Filters.StageId = stageId;
         Filters.NotifyChanged();
     }
 
-    private async Task TogglePrivacyAsync()
-    {
-        var preferences = System.Text.Json.JsonSerializer.Deserialize<AppPreferences>(System.Text.Json.JsonSerializer.Serialize(State.Data.Preferences))!;
-        preferences.PrivacyMode = !preferences.PrivacyMode;
-        await State.SavePreferencesAsync(preferences);
-    }
+    private Task TogglePrivacyAsync() => State.SetPrivacyAsync(!State.Data.Preferences.PrivacyMode);
 }

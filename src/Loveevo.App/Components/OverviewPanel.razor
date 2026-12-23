@@ -5,11 +5,17 @@
 @inject IJSRuntime JS
 @implements IDisposable
 
+@if (State.Data.Preferences.PrivacyMode)
+{
+    <PrivacyNotice Title="关系总览已隐藏" />
+    return;
+}
+
 <div class="lv-tool-panel overview-panel">
     <header class="lv-panel-heading"><div><span class="lv-eyebrow">一起走过的日子</span><h2>关系总览</h2></div><Icon Name="chart" Size="22" /></header>
     <div class="lv-overview-stats">
         <div><strong>@State.VisibleEvents.Count</strong><span>回忆</span></div>
-        <div><strong>@State.Data.Events.SelectMany(item => item.Photos).Count()</strong><span>照片</span></div>
+        <div><strong>@State.VisibleEvents.Sum(item => item.Photos.Count)</strong><span>照片</span></div>
         <div><strong>@(_usage is null ? "—" : FormatBytes(_usage.UsageBytes))</strong><span>本机占用</span></div>
     </div>
 
@@ -34,7 +40,7 @@
 
     <section class="lv-chart-card">
         <h3>照片与存储</h3>
-        <p>共 @State.Data.Events.SelectMany(item => item.Photos).Count() 张照片，预计占用 <strong>@(_usage is null ? "—" : FormatBytes(_usage.UsageBytes))</strong>。</p>
+        <p>共 @State.VisibleEvents.Sum(item => item.Photos.Count) 张照片，预计占用 <strong>@(_usage is null ? "—" : FormatBytes(_usage.UsageBytes))</strong>。</p>
         @if (_usage is not null && _usage.QuotaBytes > 0)
         {
             var percent = Math.Min(100, _usage.UsageBytes * 100d / _usage.QuotaBytes);
@@ -60,7 +66,8 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (firstRender)
+        if (State.Data.Preferences.PrivacyMode) return;
+        if (_module is null)
         {
             _module = await JS.InvokeAsync<IJSObjectReference>("getLoveevo");
             _usage = await Store.GetStorageUsageAsync();
@@ -68,7 +75,6 @@
             StateHasChanged();
             return;
         }
-        if (_module is null) return;
         BuildData();
         await _module.InvokeVoidAsync("drawBarChart", _treeline, _monthly);
         await _module.InvokeVoidAsync("drawDonutChart", _stages, _stageCounts);
@@ -77,15 +83,16 @@
 
     private void BuildData()
     {
-        var now = DateTime.Today;
+        var now = State.Today.ToDateTime(TimeOnly.MinValue);
+        var events = State.VisibleEvents;
         _monthly = Enumerable.Range(0, 12).Select(offset =>
         {
             var date = now.AddMonths(-11 + offset);
-            return new ChartItem($"{date.Month}月", State.VisibleEvents.Count(item => item.OccurredOn.Year == date.Year && item.OccurredOn.Month == date.Month));
+            return new ChartItem($"{date.Month}月", events.Count(item => item.OccurredOn.Year == date.Year && item.OccurredOn.Month == date.Month));
         }).ToList();
         var palette = new[] { "#d97793", "#d69a72", "#a98ac7", "#e26f8d", "#7fb7a8", "#8aa7d8" };
-        _stageCounts = State.Data.Stages.OrderBy(item => item.SortOrder).Select((stage, index) => new ChartItem(stage.Name, State.VisibleEvents.Count(item => item.StageId == stage.Id), stage.Color)).ToList();
-        _moodCounts = new[] { "甜蜜", "安心", "心动", "紧张", "平淡", "幸福" }.Select((mood, index) => new ChartItem(mood, State.VisibleEvents.Sum(item => item.MoodTags.Count(tag => tag == mood)), palette[index])).Where(item => item.Value > 0).ToList();
+        _stageCounts = State.Data.Stages.OrderBy(item => item.SortOrder).Select((stage, index) => new ChartItem(stage.Name, events.Count(item => item.StageId == stage.Id), stage.Color)).ToList();
+        _moodCounts = new[] { "甜蜜", "安心", "心动", "紧张", "平淡", "幸福" }.Select((mood, index) => new ChartItem(mood, events.Sum(item => item.MoodTags.Count(tag => tag == mood)), palette[index])).Where(item => item.Value > 0).ToList();
     }
 
     private static string FormatBytes(long bytes) => bytes switch

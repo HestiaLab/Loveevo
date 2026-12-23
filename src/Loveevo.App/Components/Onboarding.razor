@@ -4,6 +4,7 @@
 <div class="lv-onboarding">
     <div class="lv-onboarding-art"><img src="assets/loveevo-hero.png" alt="" /></div>
     <div class="lv-onboarding-card">
+        @if (_error is not null) { <p class="lv-alert error" role="alert">@_error</p> }
         @if (_step == 1)
         {
             <span class="lv-eyebrow">欢迎来到 Loveevo</span>
@@ -21,7 +22,7 @@
             <p class="lv-muted">可以现在记录，也可以之后随时补充。</p>
             <label class="lv-field"><span>标题</span><input @bind="_firstTitle" @bind:event="oninput" maxlength="80" placeholder="例如：我们见面了" /></label>
             <label class="lv-field"><span>阶段</span><select @bind="_firstStageId">@foreach (var stage in State.Data.Stages.OrderBy(item => item.SortOrder)){<option value="@stage.Id">@stage.Name</option>}</select></label>
-            <label class="lv-field"><span> date</span><input type="date" @bind="_firstDate" max="@State.Today.ToString("yyyy-MM-dd")" /></label>
+            <label class="lv-field"><span>发生日期</span><input type="date" @bind="_firstDate" max="@State.Today.ToString("yyyy-MM-dd")" /></label>
             <div class="lv-onboarding-actions"><button type="button" class="lv-button ghost" @onclick="FinishAsync">稍后记录</button><button type="button" class="lv-button primary" disabled="@string.IsNullOrWhiteSpace(_firstTitle)" @onclick="FinishWithEventAsync">开始我们的故事</button></div>
         }
     </div>
@@ -43,22 +44,29 @@
         _firstDate = State.Today;
     }
 
-    private void Next() => _step = 2;
-
-    private async Task SkipAsync() => await FinishAsync();
-
-    private async Task FinishAsync()
+    private string? _error;
+    private bool _saving;
+    private void Next()
     {
-        await State.SaveProfileAsync(_profile);
-        var preferences = System.Text.Json.JsonSerializer.Deserialize<AppPreferences>(System.Text.Json.JsonSerializer.Serialize(State.Data.Preferences))!;
-        preferences.OnboardingCompleted = true;
-        await State.SavePreferencesAsync(preferences);
-        await OnCompleted.InvokeAsync();
+        _error = Loveevo.Core.Validation.LoveevoValidation.ValidateProfile(_profile, State.Today).FirstOrDefault()?.Message;
+        if (_error is null) _step = 2;
     }
 
-    private async Task FinishWithEventAsync()
+    private Task SkipAsync() => CompleteAsync(new(), null);
+    private Task FinishAsync() => CompleteAsync(_profile, null);
+    private Task FinishWithEventAsync() => CompleteAsync(_profile,
+        new RelationshipEvent { StageId = _firstStageId, Title = _firstTitle, OccurredOn = _firstDate });
+
+    private async Task CompleteAsync(RelationshipProfile profile, RelationshipEvent? first)
     {
-        await State.SaveEventAsync(new RelationshipEvent { StageId = _firstStageId, Title = _firstTitle, OccurredOn = _firstDate });
-        await FinishAsync();
+        if (_saving) return;
+        _saving = true;
+        try
+        {
+            await State.CompleteOnboardingAsync(profile, first);
+            await OnCompleted.InvokeAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _saving = false; }
     }
 }

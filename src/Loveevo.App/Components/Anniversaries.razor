@@ -1,0 +1,183 @@
+@using Loveevo.Core.Services
+@inject LoveevoState State
+@inject DialogService Dialogs
+@inject IJSRuntime JS
+
+<main class="lv-collection">
+    <header class="lv-collection-heading">
+        <div>
+            <span class="lv-eyebrow">值得期待的日子</span>
+            <h1>纪念日</h1>
+        </div>
+        @if (!Data.Preferences.PrivacyMode)
+        {
+            <div class="lv-inline-options">
+                <button type="button" class="lv-button ghost" @onclick="() => Edit(null)">自定义日期</button>
+                <a class="lv-button primary" href="@("workspace?new=1&anniversary=1")"><Icon Name="plus" Size="16" /> 添加纪念日</a>
+            </div>
+        }
+    </header>
+    @if (Data.Preferences.PrivacyMode)
+    {
+        <div class="lv-empty-state"><Icon Name="lock" Size="32" /><h2>纪念日已隐藏</h2><p>退出隐私模式后查看。</p></div>
+    }
+    else
+    {
+        var today = State.Today;
+        var dates = AnniversaryCalendar.Highlights(Data, today);
+        var history = AnniversaryCalendar.OnThisDay(Data, today).ToList();
+        @if (_editing)
+        {
+            <form class="lv-form-card lv-date-form" @onsubmit="SaveAsync" @onsubmit:preventDefault>
+                <label class="lv-field"><span>日期名称</span><input @ref="_titleInput" required maxlength="60" placeholder="例如，下一次旅行" @bind="_title" @bind:event="oninput" /></label>
+                <label class="lv-field"><span>目标日期</span><input type="date" required @bind="_date" /></label>
+                <label class="lv-checkbox-row"><input type="checkbox" @bind="_annual" /> 每年重复</label>
+                <div class="lv-inline-options">
+                    <button type="submit" class="lv-button primary" disabled="@_busy">保存日期</button>
+                    <button type="button" class="lv-button ghost" @onclick="Reset">取消</button>
+                    @if (_original is not null)
+                    {
+                        <button type="button" class="lv-text-action danger" disabled="@_busy" @onclick="DeleteAsync">删除日期</button>
+                    }
+                </div>
+            </form>
+        }
+        @if (_message is not null) { <p role="status" class="lv-status">@_message</p> }
+        @if (history.Count > 0)
+        {
+            <section class="lv-throwback">
+                <h2>历史上的今天</h2>
+                @foreach (var memory in history)
+                {
+                    <button type="button" @onclick="() => OnOpen.InvokeAsync(memory.Id)">
+                        <strong>@(today.Year - memory.OccurredOn.Year) 年前</strong><span>@memory.Title</span><Icon Name="chevron-right" Size="16" />
+                    </button>
+                }
+            </section>
+        }
+        @if (dates.Count == 0)
+        {
+            <div class="lv-empty-state">
+                <Icon Name="calendar" Size="36" />
+                <h2>记住一个特别的日子</h2>
+                <p>填写在一起的日期，勾选回忆中的“每年纪念”，或添加一个未来的计划。</p>
+            </div>
+        }
+        else
+        {
+            <ol class="lv-anniversary-list">
+                @foreach (var date in dates)
+                {
+                    var remaining = date.Next.DayNumber - today.DayNumber;
+                    <li>
+                        <div class="lv-date-stamp">
+                            <strong>@date.Next.ToString("dd")</strong>
+                            <span>@date.Next.ToString("yyyy 年 M 月")</span>
+                        </div>
+                        <div class="lv-date-description">
+                            @if (date == dates[0] && remaining >= 0) { <span class="lv-eyebrow">最近的日子</span> }
+                            <h2>@date.Title</h2>
+                            <p>@(date.Milestone.HasValue ? "恋爱里程碑" : date.Custom is { Annual: false } ? "一次性计划" : date.Years > 0 ? $"始于 {date.Origin:yyyy 年 M 月 d 日} · {date.Years} 周年" : "每年纪念")</p>
+                        </div>
+                        <strong class="lv-countdown">@(remaining == 0 ? "就是今天" : remaining > 0 ? $"还有 {remaining} 天" : $"已过去 {-remaining} 天")</strong>
+                        <div class="lv-date-actions">
+                            @if (date.EventId is { } id)
+                            {
+                                <button type="button" class="lv-button ghost small" aria-label="查看回忆 @date.Title" @onclick="() => OnOpen.InvokeAsync(id)">查看回忆</button>
+                            }
+                            @if (date.Custom is { } custom)
+                            {
+                                <button type="button" class="lv-button ghost small" aria-label="编辑日期 @date.Title" @onclick="() => Edit(custom)">编辑日期</button>
+                            }
+                            @if (remaining >= 0)
+                            {
+                                <button type="button" class="lv-text-action" aria-label="提醒我 @date.Title" @onclick="() => _reminder = _reminder == date ? null : date">提醒我</button>
+                            }
+                        </div>
+                        @if (_reminder == date)
+                        {
+                            <div class="lv-reminder">
+                                <label class="lv-field"><span>日历提醒时间</span>
+                                    <select @bind="_lead">
+                                        <option value="0">当天</option><option value="1">提前 1 天</option>
+                                        <option value="3">提前 3 天</option><option value="7">提前 7 天</option>
+                                    </select>
+                                </label>
+                                <button type="button" class="lv-button primary small" @onclick="() => DownloadAsync(date)">下载日历提醒</button>
+                                <small>仅导出本次日期，上午 9 点提醒。请导入本机日历并核对通知设置。文件包含标题和日期，已过去的提醒可能不会触发。</small>
+                            </div>
+                        }
+                    </li>
+                }
+            </ol>
+            <p class="lv-muted">在一起当天算第 1 天，显示接下来两个里程碑。2 月 29 日的周年在平年按 2 月 28 日计算。</p>
+        }
+    }
+</main>
+
+@code {
+    [Parameter, EditorRequired] public LoveevoData Data { get; set; } = null!;
+    [Parameter] public EventCallback<string> OnOpen { get; set; }
+    private bool _editing, _busy, _annual, _focusTitle;
+    private ElementReference _titleInput;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusTitle || !_editing) return;
+        _focusTitle = false;
+        await _titleInput.FocusAsync();
+    }
+    private string _title = "";
+    private DateOnly _date;
+    private SpecialDate? _original;
+    private Anniversary? _reminder;
+    private int _lead;
+    private string? _message;
+
+    protected override void OnParametersSet()
+    {
+        if (Data.Preferences.PrivacyMode) Reset();
+    }
+
+    private void Reset()
+    {
+        _editing = false;
+        _original = null;
+        _message = null;
+        _reminder = null;
+        _title = "";
+    }
+
+    private void Edit(SpecialDate? entry)
+    {
+        Reset();
+        _editing = _focusTitle = true;
+        _original = entry;
+        _title = entry?.Title ?? "";
+        _date = entry?.Date ?? State.Today;
+        _annual = entry?.Annual ?? false;
+    }
+
+    private Task SaveAsync() => ChangeAsync(new(_original?.Id ?? Guid.NewGuid().ToString("N"), _title.Trim(), _date, _annual));
+
+    private async Task DeleteAsync()
+    {
+        if (_original is not null && await Dialogs.ConfirmAsync("删除自定义日期", $"删除“{_original.Title}”？此操作无法撤销。", "删除日期", true))
+            await ChangeAsync(null);
+    }
+
+    private async Task ChangeAsync(SpecialDate? value)
+    {
+        if (_busy || Data.Preferences.PrivacyMode) return;
+        _busy = true;
+        try { await State.ChangeDateAsync(_original, value); Reset(); }
+        catch (Exception ex) { _message = ex.Message; }
+        finally { _busy = false; }
+    }
+
+    private async Task DownloadAsync(Anniversary date)
+    {
+        if (Data.Preferences.PrivacyMode) return;
+        await JS.InvokeVoidAsync("loveevo.downloadFile", CalendarReminder.Create(date, _lead), $"loveevo-{date.Next:yyyyMMdd}.ics", "text/calendar");
+    }
+}

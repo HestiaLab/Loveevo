@@ -23,6 +23,10 @@ public sealed class RelationshipEvent
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string StageId { get; set; } = string.Empty;
     public DateOnly OccurredOn { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsAnniversary { get; set; }
+    public bool IsFavorite { get; set; }
+    public bool IsPinned { get; set; }
     public string Title { get; set; } = string.Empty;
     public string Story { get; set; } = string.Empty;
     public string Location { get; set; } = string.Empty;
@@ -47,6 +51,8 @@ public sealed class EventPhoto
     public bool IsCover { get; set; }
 }
 
+public sealed record SpecialDate(string Id, string Title, DateOnly Date, bool Annual);
+
 public sealed class LoveevoData
 {
     public const int CurrentSchemaVersion = 1;
@@ -55,6 +61,7 @@ public sealed class LoveevoData
     public RelationshipProfile Profile { get; set; } = new();
     public List<RelationshipStage> Stages { get; set; } = DefaultStages();
     public List<RelationshipEvent> Events { get; set; } = [];
+    public List<SpecialDate> SpecialDates { get; set; } = [];
     public AppPreferences Preferences { get; set; } = new();
 
     public static List<RelationshipStage> DefaultStages() =>
@@ -81,4 +88,22 @@ public sealed record PhotoUpload(
     int Width,
     int Height,
     long SizeBytes,
-    string Sha256);
+    string Sha256)
+{
+    // The draft and the committed photo share an ID, even across write retries.
+    public string Id { get; init; } = Guid.NewGuid().ToString("N");
+
+    public EventPhoto ToPhoto(string eventId, int position, bool isCover) => new()
+    {
+        Id = Id,
+        EventId = eventId,
+        FileName = FileName,
+        ContentType = ContentType,
+        Width = Width,
+        Height = Height,
+        SizeBytes = SizeBytes,
+        Sha256 = Sha256,
+        SortOrder = position,
+        IsCover = isCover
+    };
+}

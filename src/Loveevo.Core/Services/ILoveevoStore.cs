@@ -5,7 +5,11 @@ public sealed record MemoryDraft(string Id, string Version, bool IsNew, Relation
     public Dictionary<string, string>? Previews { get; init; }
 }
 
-public sealed record DraftRestore(Dictionary<string, string>? Expected, MemoryDraft[] Items);
+public sealed record DraftRestore(Dictionary<string, string>? Expected, MemoryDraft[] Items)
+{
+    public bool CheckLayout { get; init; }
+    public string? ExpectedLayout { get; init; }
+}
 public sealed record DraftCheckpoint(string Id, string? Version, long BaseRevision);
 public sealed record PhotoWrite(EventPhoto Photo, byte[] Data);
 public sealed record StorageUsage(long UsageBytes, long QuotaBytes);

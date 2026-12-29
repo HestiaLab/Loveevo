@@ -1,0 +1,113 @@
+@using Loveevo.Core.Services
+@inject LoveevoState State
+@inject IJSRuntime JS
+
+<main class="lv-collection lv-year">
+    <header class="lv-collection-heading">
+        <div><span class="lv-eyebrow">我们的年度纪念册</span><h1>@Year 年的故事</h1></div>
+        <select aria-label="报告年份" class="lv-month-select" @bind="Year" @bind:after="Build" disabled="@_busy">
+            @foreach (var year in _years) { <option>@year</option> }
+        </select>
+    </header>
+    <section class="lv-year-intro">
+        @if (_review.Days is int days) { <h2>这一年，在一起 @days 天</h2> }
+        <p>@_review.Summary</p>
+        @if (_review.Count > 0)
+        {
+            <p>常去的地方 · @_review.Place　 常有的心情 · @_review.Mood</p>
+            <p>关系阶段 · @_review.Stages</p>
+        }
+    </section>
+    @if (_review.Count > 0)
+    {
+        <h2>十二个月的足迹</h2>
+        <div class="lv-trend">
+            @foreach (var month in _review.Months)
+            {
+                <div>@month.Count<span style="height:@(100 * month.Count / _peak)px"></span>@(month.Month)月</div>
+            }
+        </div>
+        <div class="lv-year-grid">
+            @foreach (var month in _review.Months)
+            {
+                @if (month.Memory is { } memory)
+                {
+                    <button id="memory-@memory.Id" @onclick="() => OnOpen.InvokeAsync(memory.Id)">
+                        @if (Cover(memory) is { } photo) { <CoverImage Photo="photo" Thumbnail="true" /> }
+                        <strong>@(month.Month)月 · @memory.Title</strong>
+                    </button>
+                }
+            }
+        </div>
+        <h2>年度收藏 · @_review.Favorites.Length</h2>
+        @foreach (var memory in _review.Favorites.Take(_limit))
+        {
+            <button class="lv-text-action" @onclick="() => OnOpen.InvokeAsync(memory.Id)">@memory.OccurredOn.ToString("M/d")　@memory.Title</button>
+        }
+        @if (_review.Favorites.Length > _limit) { <button class="lv-button ghost" @onclick="() => _limit += 24">更多收藏</button> }
+    }
+    <h2>纪念日与里程碑</h2>
+    @if (_review.Dates.Length == 0) { <p>还没有特别标记的日子。</p> }
+    @foreach (var date in _review.Dates) { <p>@date.Next.ToString("M 月 d 日")　@date.Title</p> }
+    <h2>保存年度长图</h2>
+    <p>默认包含统计、每月标题和日期名称。标题可能含有私人内容，请核对后再分享。</p>
+    <div class="lv-inline-options">
+        <label><input type="checkbox" @bind="_photos" /> 照片</label>
+        <label><input type="checkbox" @bind="_place" /> 地点</label>
+        <label><input type="checkbox" @bind="_profile" /> 个人资料</label>
+        <button class="lv-button primary" disabled="@_busy" @onclick="Export">导出高清长图</button>
+    </div>
+    <p role="status">@_message</p>
+</main>
+
+@code {
+    [Parameter] public EventCallback<string> OnOpen { get; set; }
+    private int Year { get; set; }
+    private int[] _years = [];
+    private int _limit, _peak;
+    private bool _photos, _place, _profile, _busy;
+    private YearReview _review = null!;
+    private string? _message;
+    private static EventPhoto? Cover(RelationshipEvent e) => e.Photos.FirstOrDefault(p => p.IsCover) ?? e.Photos.FirstOrDefault();
+
+    protected override void OnParametersSet()
+    {
+        var data = State.Data;
+        var current = State.Today.Year;
+        var first = data.Events.Where(e => e.DeletedAt is null).Select(e => e.OccurredOn.Year)
+            .Concat(data.SpecialDates.Select(d => d.Date.Year)).Append(data.Profile.StartDate?.Year ?? current).Append(current).Min();
+        _years = Enumerable.Range(first, current - first + 1).Reverse().ToArray();
+        if (!_years.Contains(Year)) Year = current;
+        Build();
+    }
+
+    private void Build()
+    {
+        _limit = 24;
+        _message = null;
+        _review = new(State.Data, Year, State.Today);
+        _peak = _review.Months.Max(m => m.Count);
+    }
+
+    private async Task Export()
+    {
+        if (_busy || State.Data.Preferences.PrivacyMode) return;
+        _busy = true;
+        _message = "正在生成长图…";
+        var data = State.Data;
+        try
+        {
+            await JS.InvokeVoidAsync("renderYear", new {
+                year = Year, data.Revision, _review.Summary, _review.Days, _review.Stages, _review.Mood,
+                place = _place ? _review.Place : null,
+                names = _profile ? $"{data.Profile.PartnerOneName} & {data.Profile.PartnerTwoName}" : null,
+                dates = _review.Dates.Take(12).Select(d => $"{d.Next:M/d}　{d.Title}"),
+                months = _review.Months.Select(m => new { m.Month, m.Count, title = m.Memory?.Title,
+                    photo = _photos && m.Memory != null ? Cover(m.Memory)?.Id : null })
+            });
+            _message = "已请求下载，长图展示前 12 个重要日期。";
+        }
+        catch (JSException) { _message = "生成失败，请确认资料未变更，或取消照片后重试。"; }
+        finally { _busy = false; }
+    }
+}

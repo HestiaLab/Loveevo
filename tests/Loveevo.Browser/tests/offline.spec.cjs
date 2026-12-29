@@ -48,5 +48,12 @@ test('published PWA opens and records events offline', async ({ page, context })
   await expect(page.getByLabel('事件标题')).toHaveValue('断网也能写');
   await page.getByRole('button', { name: '保存', exact: true }).click();
   await expect(page.getByText('已保存到本机。')).toBeVisible();
+  await page.getByRole("button", { name: "关闭", exact: true }).click();
+  await page.getByText("年度报告").click();
+  await page.reload();
+  await expect(page.getByText("十二个月的足迹")).toBeVisible();
+  const image = page.waitForEvent("download");
+  await page.getByText("导出高清长图").click();
+  expect((await image).suggestedFilename()).toMatch(/Loveevo-\d{4}\.png/);
   await context.setOffline(false);
 });

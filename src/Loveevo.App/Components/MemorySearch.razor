@@ -1,0 +1,20 @@
+@inject TimelineFilterState Filters
+@implements IDisposable
+<input type="search" placeholder="搜索标题、回忆或地点" aria-label="搜索回忆" maxlength="200"
+       @bind="Filters.Search" @bind:event="oninput" @bind:after="Queue" />
+@code {
+    private int _generation;
+    protected override void OnInitialized() => Filters.Changed += Refresh;
+    private void Refresh() => InvokeAsync(StateHasChanged);
+    private async Task Queue()
+    {
+        int generation = ++_generation;
+        await Task.Delay(140);
+        if (generation == _generation) Filters.NotifyChanged();
+    }
+    public void Dispose()
+    {
+        _generation++;
+        Filters.Changed -= Refresh;
+    }
+}

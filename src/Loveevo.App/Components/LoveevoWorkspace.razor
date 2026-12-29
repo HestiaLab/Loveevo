@@ -91,7 +91,7 @@
 
         if (restore)
         {
-            var xml = await Store.GetLayoutAsync();
+            var xml = _layout = await Store.GetLayoutAsync();
             if (!string.IsNullOrWhiteSpace(xml))
             {
                 var restored = _serializer.DeserializeWithOptions(
@@ -107,6 +107,8 @@
                         ]));
                 if (restored.Succeeded && restored.Value is not null)
                     await _workspace.ExecuteAsync(new RestoreWorkspaceOperation(restored.Value));
+                else
+                    _layoutWarning = "无法读取旧布局，已打开默认工作台。可在设置中重置布局。";
             }
         }
         await RefreshDocumentTitlesAsync();
@@ -119,18 +121,27 @@
         _ = InvokeAsync(StateHasChanged);
     }
 
+    private string? _layout;
+    private string? _layoutWarning;
+    private readonly SemaphoreSlim _layoutGate = new(1);
     private async Task PersistLayoutAsync()
     {
-        if (_workspace is null || _disposed) return;
+        await _layoutGate.WaitAsync();
         try
         {
+            if (_workspace is null || _disposed) return;
             var xml = _serializer.Serialize(_workspace.Current);
-            await Store.SaveLayoutAsync(xml);
+            if (xml == _layout) return;
+            await Store.CompareLayoutAsync(xml, _layout);
+            _layout = xml;
+            _layoutWarning = null;
         }
         catch
         {
-            // Layout persistence must never interrupt the current workspace session.
+            _layoutWarning = "布局未保存，请检查空间或刷新载入其他页面的布局。";
+            await InvokeAsync(StateHasChanged);
         }
+        finally { _layoutGate.Release(); }
     }
 
     private void OnStateChanged()
@@ -165,6 +176,7 @@
     </header>;
 
     private RenderFragment StatusBar => @<footer class="lv-statusbar">
+        @if (_layoutWarning is not null) { <span role="status">@_layoutWarning</span> }
         <span><span class="lv-status-dot"></span> @Text["DataLocalOnly"]</span>
         @if (State.Data.Preferences.PrivacyMode)
         {

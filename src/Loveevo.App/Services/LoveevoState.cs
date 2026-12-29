@@ -12,17 +12,27 @@ public sealed class LoveevoState
     private LoveevoData _data = new();
     private bool _isLoading = true;
 
-    public LoveevoState(ILoveevoStore store)
+    private readonly TimeProvider _clock;
+    public LoveevoState(ILoveevoStore store, TimeProvider? clock = null)
     {
+        _clock = clock ?? TimeProvider.System;
+        _lastDay = Today;
         _store = store;
         if (store is BrowserStore browserStore)
             browserStore.DataChanged += () => _ = ReloadAsync();
     }
 
     public event Action? Changed;
+    private DateOnly _lastDay;
+    public void RefreshDay()
+    {
+        if (_lastDay == Today) return;
+        _lastDay = Today;
+        Changed?.Invoke();
+    }
     public LoveevoData Data => _data;
     public bool IsLoading => _isLoading;
-    public DateOnly Today => DateOnly.FromDateTime(DateTime.Today);
+    public DateOnly Today => DateOnly.FromDateTime(_clock.GetLocalNow().Date);
     public IReadOnlyList<RelationshipEvent> VisibleEvents =>
         _data.Events.Where(item => item.DeletedAt is null).OrderBy(item => item.OccurredOn).ToList();
     public IReadOnlyList<RelationshipEvent> TrashedEvents =>
@@ -255,6 +265,15 @@ public sealed class LoveevoState
     public Task SetPrivacyAsync(bool enabled) => WriteAsync(data =>
     {
         data.Preferences.PrivacyMode = enabled;
+        return new WriteResult(data);
+    });
+
+    public Task SaveBookAsync(BookStyle value, BookStyle original) => WriteAsync(data =>
+    {
+        if (data.Preferences.PrivacyMode || data.Preferences.Book != original)
+            throw new InvalidOperationException("个性化设置已更改，请重新载入。");
+        if (!value.Valid()) throw new InvalidOperationException("请检查文字长度、颜色或选择更小的照片。");
+        data.Preferences.Book = value with { };
         return new WriteResult(data);
     });
 

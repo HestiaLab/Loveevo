@@ -14,6 +14,8 @@ public sealed class TimelineFilterState
     public string? ReturnSection { get; set; }
     public double ReturnTop { get; set; }
     public string? ReturnId { get; set; }
+    public int TimelineLimit { get; set; } = 36;
+    public int AlbumYear { get; set; }
     public int AlbumLimit { get; set; } = 24;
     public string? StageId { get; set; }
     public DateOnly? From { get; set; }
@@ -22,7 +24,11 @@ public sealed class TimelineFilterState
     public string? FocusEventId { get; set; }
     public event Action? Changed;
 
-    public void NotifyChanged() => Changed?.Invoke();
+    public void NotifyChanged()
+    {
+        TimelineLimit = 36;
+        Changed?.Invoke();
+    }
 
     public void Clear()
     {
@@ -33,7 +39,7 @@ public sealed class TimelineFilterState
         Moods.Clear();
         FavoritesOnly = PhotosOnly = false;
         Location = "";
-        Changed?.Invoke();
+        NotifyChanged();
     }
 
     public bool HasDates => From is not null || To is not null;

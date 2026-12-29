@@ -75,6 +75,7 @@ public sealed class LoveevoData
 
 public sealed class AppPreferences
 {
+    public BookStyle Book { get; set; } = new();
     public string Theme { get; set; } = "system";
     public bool PrivacyMode { get; set; }
     public bool OnboardingCompleted { get; set; }

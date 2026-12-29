@@ -63,7 +63,7 @@
         }
         @if (_errors.Count > 0)
         {
-            <div class="lv-alert error" role="alert">
+            <div class="lv-alert error" role="alert" @ref="_errorSummary" tabindex="-1">
                 @foreach (var error in _errors)
                 {
                     <div>@error.Message</div>
@@ -102,6 +102,13 @@
                     <textarea @bind="_item.Story" @bind:event="oninput" @bind:after="MarkDirty" rows="8" maxlength="5000" placeholder="写下当时的细节、对话和感受…"></textarea>
                     <small>@_item.Story.Length / 5000</small>
                 </label>
+                <details class="lv-live">
+                    <summary>实时预览</summary>
+                    <small>@_item.OccurredOn.ToString("yyyy 年 M 月 d 日") · @_item.Location</small>
+                    <h2>@_item.Title</h2>
+                    <p>@_item.Story</p>
+                    <small>@string.Join(" · ", _item.MoodTags)　@_item.Photos.Count 张照片</small>
+                </details>
                 <label class="lv-annual-option">
                     <input type="checkbox" @bind="_item.IsAnniversary" @bind:after="MarkDirty" />
                     <span>每年纪念</span>
@@ -183,7 +190,14 @@
     private readonly List<ValidationIssue> _errors = [];
     private readonly List<string> _photoErrors = [];
     private bool _isNew;
-    private bool _saving;
+    private bool _saving, _focusErrors;
+    private ElementReference _errorSummary;
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusErrors || State.Data.Preferences.PrivacyMode) return;
+        _focusErrors = false;
+        await _errorSummary.FocusAsync();
+    }
     private bool _conflict;
     private bool _uploading;
     private bool _dirty;
@@ -315,7 +329,8 @@
 
     private async Task<bool> SaveCoreAsync(bool asCopy = false)
     {
-        if (_saving || _uploading) return false;
+        if (_saving || _uploading || State.Data.Preferences.PrivacyMode) return false;
+        if (!_dirty && !_isNew && !asCopy) return true;
         _saving = true;
         _errors.Clear();
         _status = string.Empty;
@@ -372,6 +387,7 @@
         finally
         {
             _saving = false;
+            _focusErrors = _errors.Count > 0;
             if (_dirty) ScheduleDraft();
         }
     }

@@ -67,7 +67,7 @@
 
     private void ReturnToSource()
     {
-        if (Source is "album" or "anniversaries")
+        if (Source is "album" or "anniversaries" or "year")
         {
             Navigation.NavigateTo(Source, replace: true);
             return;

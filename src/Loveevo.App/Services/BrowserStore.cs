@@ -5,7 +5,7 @@ using Microsoft.JSInterop;
 
 namespace Loveevo.App.Services;
 
-public sealed class BrowserStore : ILoveevoStore, IAsyncDisposable
+public sealed class BrowserStore : ILoveevoStore, IPhotoDigest, IAsyncDisposable
 {
     private readonly IJSRuntime _js;
     private IJSObjectReference? _module;
@@ -50,7 +50,7 @@ public sealed class BrowserStore : ILoveevoStore, IAsyncDisposable
         {
             id = item.Photo.Id,
             contentType = item.Photo.ContentType,
-            data = Convert.ToBase64String(item.Data)
+            data = item.Data
         }).ToArray();
         var deletes = photosToDelete?.ToArray() ?? [];
         var result = await module.InvokeAsync<JsonElement>("commitData", cancellationToken, data, puts, deletes, replaceAll, expectedRevision, layoutToSave, draft, restore);
@@ -60,11 +60,17 @@ public sealed class BrowserStore : ILoveevoStore, IAsyncDisposable
         data.Revision = result.GetInt64();
     }
 
+    public async ValueTask<byte[]> ComputeSha256Async(byte[] bytes, CancellationToken token)
+    {
+        var module = await GetModuleAsync();
+        return await module.InvokeAsync<byte[]?>("photoDigest", token, bytes)
+            ?? System.Security.Cryptography.SHA256.HashData(bytes);
+    }
+
     public async Task<byte[]?> GetPhotoBytesAsync(string photoId, CancellationToken cancellationToken = default)
     {
         var module = await GetModuleAsync();
-        var base64 = await module.InvokeAsync<string?>("getPhotoBytes", cancellationToken, photoId);
-        return base64 is null ? null : Convert.FromBase64String(base64);
+        return await module.InvokeAsync<byte[]?>("getPhotoBytes", cancellationToken, photoId);
     }
 
     public async Task<string?> GetPhotoDataUrlAsync(string photoId, CancellationToken cancellationToken = default)
@@ -87,8 +93,15 @@ public sealed class BrowserStore : ILoveevoStore, IAsyncDisposable
 
     public async Task SaveLayoutAsync(string xml, CancellationToken cancellationToken = default)
     {
+        var expected = await GetLayoutAsync(cancellationToken);
+        await CompareLayoutAsync(xml, expected, cancellationToken);
+    }
+
+    public async Task CompareLayoutAsync(string xml, string? expected, CancellationToken cancellationToken = default)
+    {
         var module = await GetModuleAsync();
-        await module.InvokeVoidAsync("saveLayout", cancellationToken, xml);
+        if (!await module.InvokeAsync<bool>("saveLayout", cancellationToken, xml, expected))
+            throw new ConcurrencyConflictException();
     }
 
     public async Task StartListeningAsync()

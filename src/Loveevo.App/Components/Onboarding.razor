@@ -9,7 +9,7 @@
         {
             <span class="lv-eyebrow">欢迎来到 Loveevo</span>
             <h1>先认识一下你们。</h1>
-            <p class="lv-muted">这些资料只保存在当前浏览器，用来装饰你们的纪念册。</p>
+            <p class="lv-muted">昵称和日期都可以稍后填写。故事只存于当前浏览器，换机前请先导出备份。</p>
             <label class="lv-field"><span>我的称呼</span><input @bind="_profile.PartnerOneName" @bind:event="oninput" maxlength="20" placeholder="我" /></label>
             <label class="lv-field"><span>对方的称呼</span><input @bind="_profile.PartnerTwoName" @bind:event="oninput" maxlength="20" placeholder="你" /></label>
             <label class="lv-field"><span>你们在一起的日子</span><input type="date" @bind="_profile.StartDate" max="@State.Today.ToString("yyyy-MM-dd")" /></label>

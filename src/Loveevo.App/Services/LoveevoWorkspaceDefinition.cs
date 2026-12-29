@@ -48,7 +48,7 @@ public static class LoveevoWorkspaceDefinition
         var root = new SplitNode(
             new LayoutNodeId("root"),
             SplitAxis.InlineChildren,
-            SplitBasis.FixedPixels(280, SplitAnchor.First),
+            SplitBasis.FixedPixels(256, SplitAnchor.First),
             new SplitConstraints(220, 380, 320, null),
             toolGroup.Id,
             documentGroup.Id);

@@ -150,7 +150,7 @@ test('complete ZIP backup can be exported and restored after clearing data', asy
   await expect(page.getByRole('heading', { name: '先认识一下你们。' })).toBeVisible();
   await page.getByRole('button', { name: '暂时跳过' }).click();
   await page.locator('.lv-topbar').getByRole('button', { name: '备份与设置' }).click();
-  const picker = page.locator('input[type=file]');
+  const picker = page.getByLabel("导入备份", {exact:true});
   await picker.setInputFiles(backupPath);
   const preview = page.getByRole('alertdialog', { name: '确认合并备份' });
   await expect(preview).toContainText('新增 1 条回忆');
@@ -610,7 +610,7 @@ test('replacement preview protects local changes and clears obsolete drafts on c
   await skipOnboarding(other);
   const replace = page.getByLabel('导入时替换现有全部数据');
   await replace.check();
-  await page.locator('input[type=file]').setInputFiles(zip);
+  await page.getByLabel("导入备份", {exact:true}).setInputFiles(zip);
   const preview = page.getByRole('alertdialog', { name: '确认替换全部数据' });
   await expect(preview).toContainText('本机 1 条回忆');
   await createEvent(other, '刚写下的新内容');
@@ -621,7 +621,7 @@ test('replacement preview protects local changes and clears obsolete drafts on c
   await other.getByLabel('事件标题').fill('不该复活的草稿');
   await expect(other.getByText('草稿已保存在本机')).toBeVisible();
   await replace.check();
-  await page.locator('input[type=file]').setInputFiles(zip);
+  await page.getByLabel("导入备份", {exact:true}).setInputFiles(zip);
   await expect(preview).toContainText('本机 2 条回忆');
   await preview.getByRole('button', { name: '替换全部数据' }).press('Enter');
   await expect(page.getByRole('alertdialog', { name:'核对安全副本' })).toBeVisible();
@@ -630,7 +630,7 @@ test('replacement preview protects local changes and clears obsolete drafts on c
   await page.getByRole('button', { name: '已核对，继续替换' }).click();
   await expect(page.getByText(/本机数据已更改，导入已停止/)).toBeVisible();
   await replace.check();
-  await page.locator('input[type=file]').setInputFiles(zip);
+  await page.getByLabel("导入备份", {exact:true}).setInputFiles(zip);
   await expect(preview).toContainText('1 份草稿将替换为 0 份');
   await preview.getByRole('button', { name: '替换全部数据' }).click();
   await page.getByRole('button', { name: '已核对，继续替换' }).click();
@@ -665,7 +665,7 @@ test('encrypted backup recovers drafts with photos and rejects incorrect passwor
   const file = await pending;
   expect(file.suggestedFilename()).toMatch(/[.]loveevo$/);
   const archive = await file.path();
-  const picker = tab.locator('input[type=file]');
+  const picker = tab.getByLabel("导入备份", {exact:true});
   await password.fill('wrong-password');
   await picker.setInputFiles(archive);
   await expect(tab.getByText(/密码错误或备份已损坏/)).toBeVisible();

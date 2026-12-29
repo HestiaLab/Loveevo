@@ -12,9 +12,13 @@
         </div>
         @if (_all.Count > 0)
         {
+            <select class="lv-month-select" aria-label="照片年份" @bind="Filters.AlbumYear" @bind:after="ChangeYear">
+                <option value="0">全部年份</option>
+                @foreach (var year in _all.Select(e => e.Memory.OccurredOn.Year).Distinct()) { <option>@year</option> }
+            </select>
             <select class="lv-month-select" aria-label="照片月份" @bind="_month" @bind:after="ApplyMonth">
                 <option value="">全部月份</option>
-                @foreach (var month in _all.Select(entry => entry.Month).Distinct())
+                @foreach (var month in _all.Where(InYear).Select(entry => entry.Month).Distinct())
                 {
                     <option value="@month">@month</option>
                 }
@@ -139,10 +143,14 @@
                     var file = archive.CreateEntry($"{entry.Memory.OccurredOn:yyyy-MM-dd}-{++index:D3}.webp", CompressionLevel.NoCompression);
                     using var stream = file.Open();
                     stream.Write(bytes);
+                    _message = $"已打包 {index} / {photos.Length} 张";
+                    StateHasChanged();
                 }
             }
             if (_disposed || Data.Preferences.PrivacyMode || revision != Data.Revision) return;
-            await JS.InvokeVoidAsync("loveevo.downloadFile", buffer.ToArray(), "loveevo-photos.zip", "application/zip");
+            buffer.Position = 0;
+            using var reference = new DotNetStreamReference(buffer, leaveOpen: true);
+            await JS.InvokeVoidAsync("loveevo.downloadPhotos", reference, revision);
             _message = $"已请求下载 {photos.Length} 张照片，请检查下载记录。";
         }
         catch (Exception) { _message = "无法下载所选照片，请重新选择或减少数量。"; }
@@ -164,7 +172,8 @@
             .OrderByDescending(item => item.OccurredOn).ThenByDescending(item => item.CreatedAt)
             .SelectMany(item => item.Photos.OrderBy(photo => photo.SortOrder).Select(photo => new Entry(item, photo)))
             .ToList();
-        if (!_all.Any(entry => entry.Month == _month)) _month = "";
+        if (!_all.Any(InYear)) Filters.AlbumYear = 0;
+        if (!_all.Any(entry => InYear(entry) && entry.Month == _month)) _month = "";
         _duplicates = _all.Where(e => !string.IsNullOrEmpty(e.Photo.Sha256))
             .GroupBy(e => e.Photo.Sha256).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
         if (_duplicates.Count == 0) _duplicatesOnly = false;
@@ -176,7 +185,10 @@
         _index = _entries.FindIndex(entry => entry.Photo.Id == selected);
     }
 
-    private List<Entry> Filtered() => _all.Where(entry =>
+    private bool InYear(Entry entry) => Filters.AlbumYear == 0 || entry.Memory.OccurredOn.Year == Filters.AlbumYear;
+    private void ChangeYear() { _month = ""; ApplyMonth(); }
+
+    private List<Entry> Filtered() => _all.Where(entry => InYear(entry) &&
         (_month.Length == 0 || entry.Month == _month) && (!_duplicatesOnly || _duplicates.Contains(entry.Photo.Sha256))).ToList();
 
     private void ApplyMonth()

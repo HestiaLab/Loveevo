@@ -30,8 +30,10 @@ function requestResult(request) {
 function transactionDone(transaction) {
     return new Promise((resolve, reject) => {
         transaction.oncomplete = () => resolve();
-        transaction.onabort = () => reject(transaction.error ?? new Error('本地事务已中止。'));
-        transaction.onerror = () => reject(transaction.error ?? new Error('本地事务失败。'));
+        transaction.onabort = () => reject(transaction.error?.name === 'QuotaExceededError'
+            ? new Error('浏览器空间不足，写入已回滚。请释放空间后重试。')
+            : transaction.error ?? new Error('本地事务已中止。'));
+        // Requests abort the transaction on failure. Report its final error once.
     });
 }
 
@@ -69,7 +71,14 @@ async function blobToBase64(blob) {
 async function loadData() {
     const database = await openDatabase();
     const transaction = database.transaction('meta', 'readonly');
-    return await requestResult(transaction.objectStore('meta').get(META_KEY)) ?? null;
+    const data = await requestResult(transaction.objectStore('meta').get(META_KEY)) ?? null;
+    // Legacy records need a stable comparison token across reads. Never persist on load.
+    for (const item of data?.events ?? []) {
+        item.createdAt ??= item.updatedAt ?? item.occurredOn + 'T00:00:00Z';
+        item.updatedAt ??= item.createdAt;
+    }
+    for (const stage of data?.stages ?? []) stage.updatedAt ??= '1970-01-01T00:00:00Z';
+    return data;
 }
 
 // Drafts are local to this database. Keep binary previews separate so that
@@ -130,6 +139,7 @@ async function writeDraft(draft, expectedVersion, previews, baseRevision) {
         if (previews != null) meta.put(previews, PREVIEW_KEY + draft.id);
     } catch (error) {
         tx.abort();
+        if (error.name === 'QuotaExceededError') throw new Error('浏览器空间不足，写入已回滚。请释放空间后重试。');
         throw error;
     }
     await transactionDone(tx);
@@ -142,7 +152,7 @@ async function commitData(data, photosToPut, photosToDelete, replaceAll, expecte
     // Prepare blobs first so decoding errors cannot leave a partially queued write.
     const records = (photosToPut ?? []).map(item => ({
         id: item.id,
-        blob: new Blob([base64ToBytes(item.data)], { type: item.contentType }),
+        blob: new Blob([typeof item.data === 'string' ? base64ToBytes(item.data) : item.data], { type: item.contentType }),
         contentType: item.contentType,
         savedAt: new Date().toISOString()
     }));
@@ -159,6 +169,8 @@ async function commitData(data, photosToPut, photosToDelete, replaceAll, expecte
         const saved = await requestResult(meta.get(DRAFT_KEY + draft.id));
         if ((saved?.version ?? null) !== (draft.version ?? null)) return 'draft-conflict';
     }
+    if (replaceAll && restore?.checkLayout &&
+        (await requestResult(meta.get(LAYOUT_KEY)) ?? null) !== (restore.expectedLayout ?? null)) return 'conflict';
     if (replaceAll && restore?.expected) {
         const entries = await requestResult(meta.getAll(draftRange()));
         if (entries.length !== Object.keys(restore.expected).length ||
@@ -189,6 +201,7 @@ async function commitData(data, photosToPut, photosToDelete, replaceAll, expecte
         for (const id of photosToDelete ?? []) photos.delete(id);
     } catch (error) {
         transaction.abort();
+        if (error.name === 'QuotaExceededError') throw new Error('浏览器空间不足，写入已回滚。请释放空间后重试。');
         throw error;
     }
     await transactionDone(transaction);
@@ -200,7 +213,7 @@ async function getPhotoBytes(photoId) {
     const database = await openDatabase();
     const transaction = database.transaction('photos', 'readonly');
     const record = await requestResult(transaction.objectStore('photos').get(photoId));
-    return record ? await blobToBase64(record.blob) : null;
+    return record ? new Uint8Array(await record.blob.arrayBuffer()) : null;
 }
 
 async function getPhotoDataUrl(photoId) {
@@ -228,11 +241,16 @@ async function getLayout() {
     return await requestResult(transaction.objectStore('meta').get(LAYOUT_KEY)) ?? null;
 }
 
-async function saveLayout(xml) {
+async function saveLayout(xml, expected) {
     const database = await openDatabase();
     const transaction = database.transaction('meta', 'readwrite');
-    transaction.objectStore('meta').put(xml, LAYOUT_KEY);
+    const meta = transaction.objectStore('meta');
+    const current = await requestResult(meta.get(LAYOUT_KEY)) ?? null;
+    if (current === xml) return true;
+    if (current !== expected) return false;
+    meta.put(xml, LAYOUT_KEY);
     await transactionDone(transaction);
+    return true;
 }
 
 async function compressImage(base64, contentType, maxDimension = 1600) {
@@ -245,9 +263,10 @@ async function compressImage(base64, contentType, maxDimension = 1600) {
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext('2d', { alpha: true });
-    if (!context) throw new Error('浏览器无法处理图片。');
-    context.drawImage(bitmap, 0, 0, width, height);
-    bitmap.close();
+    try {
+        if (!context) throw new Error('浏览器无法处理图片。');
+        context.drawImage(bitmap, 0, 0, width, height);
+    } finally { bitmap.close(); }
     const compressed = await new Promise((resolve, reject) => {
         canvas.toBlob(result => result ? resolve(result) : reject(new Error('图片压缩失败。')), 'image/webp', 0.86);
     });
@@ -301,7 +320,7 @@ function downloadFile(bytes, fileName, contentType) {
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 function connect(callback) {
@@ -460,6 +479,7 @@ function drawDonutChart(canvas, items) {
 
 // Keep a bounded cache of small previews in this page only.
 const thumbnailCache = new Map();
+const thumbnailReads = new Map();
 const thumbnailJobs = new WeakMap();
 const watchedThumbnails = new Map();
 let nextThumbnailId = 0;
@@ -468,30 +488,42 @@ async function loadThumbnail(image) {
     const job = thumbnailJobs.get(image);
     if (!job || !image.isConnected) return;
     const { id, hash } = job;
-    const key = id + ':' + hash;
+    const key = /^[0-9a-f]{64}$/i.test(hash) ? hash : id + ':' + hash;
     const generation = thumbnailGeneration;
     let url = thumbnailCache.get(key);
-    if (!url) {
-        const db = await openDatabase();
-        const record = await requestResult(db.transaction('photos').objectStore('photos').get(id));
-        if (!record || thumbnailJobs.get(image) !== job) return;
-        try {
-            const bitmap = await createImageBitmap(record.blob);
-            try {
-                const scale = Math.min(1, 440 / Math.max(bitmap.width, bitmap.height));
-                const canvas = document.createElement('canvas');
-                canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-                canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-                canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-                url = canvas.toDataURL('image/webp', 0.8);
-            } finally { bitmap.close(); }
-            if (generation !== thumbnailGeneration) return;
-            thumbnailCache.set(key, url);
-            if (thumbnailCache.size > 80) thumbnailCache.delete(thumbnailCache.keys().next().value);
-        } catch { url = await getPhotoDataUrl(id); }
+    if (url) {
+        thumbnailCache.delete(key);
+        thumbnailCache.set(key, url);
+    } else {
+        const pending = thumbnailReads.get(key) ?? buildThumbnail(id, key, generation);
+        thumbnailReads.set(key, pending);
+        try { url = await pending; }
+        finally { if (thumbnailReads.get(key) === pending) thumbnailReads.delete(key); }
     }
     if (url && generation === thumbnailGeneration && thumbnailJobs.get(image) === job && image.isConnected)
         image.src = url;
+}
+
+async function buildThumbnail(id, key, generation) {
+    let url;
+    const db = await openDatabase();
+    const record = await requestResult(db.transaction('photos').objectStore('photos').get(id));
+    if (!record || generation !== thumbnailGeneration) return;
+    try {
+        const bitmap = await createImageBitmap(record.blob);
+        try {
+            const scale = Math.min(1, 440 / Math.max(bitmap.width, bitmap.height));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+            canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+            canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+            url = canvas.toDataURL('image/webp', 0.8);
+        } finally { bitmap.close(); }
+        if (generation !== thumbnailGeneration) return;
+        thumbnailCache.set(key, url);
+        if (thumbnailCache.size > 80) thumbnailCache.delete(thumbnailCache.keys().next().value);
+    } catch { url = await getPhotoDataUrl(id); }
+    return url;
 }
 const thumbnailObserver = typeof IntersectionObserver === 'undefined' ? null :
     new IntersectionObserver(entries => {
@@ -527,13 +559,14 @@ function previewGestures(dialog) {
         if (points.size === 1) { start = e; pinched = false; }
         else { pinched = true; base = scale; distance = span(); }
     };
+    let frame;
     area.onpointermove = e => {
         const last = points.get(e.pointerId);
         if (!last) return;
         points.set(e.pointerId, e);
         if (points.size >= 2) scale = Math.min(5, Math.max(1, base * span() / distance));
         else if (scale > 1) { x += e.clientX - last.clientX; y += e.clientY - last.clientY; }
-        render();
+        frame ??= requestAnimationFrame(() => { frame = undefined; render(); });
     };
     area.onpointerup = e => {
         if (!points.delete(e.pointerId) || pinched || scale > 1) return;
@@ -549,6 +582,11 @@ function previewGestures(dialog) {
 window.getLoveevo = () => window.loveevo;
 
 window.loveevo = {
+    focusDate(position) {
+        const element = document.getElementById('date-' + position);
+        element?.focus();
+        element?.scrollIntoView({ block: 'center' });
+    },
     showConfirmation(dialog) {
         if (dialog.open) return;
         // Resolve cancellation synchronously. A delayed close event from an old
@@ -579,7 +617,7 @@ window.loveevo = {
         thumbnailJobs.delete(image);
         thumbnailObserver?.unobserve(image);
     },
-    clearThumbnails() { thumbnailGeneration++; thumbnailCache.clear(); },
+    clearThumbnails() { thumbnailGeneration++; thumbnailCache.clear(); thumbnailReads.clear(); },
     showPreview(dialog) { previewGestures(dialog); dialog.showModal(); },
     resetZoom(dialog) { dialog.querySelector('.lv-preview-image').resetZoom?.(); },
     zoomPhoto(dialog) { dialog.zoomPhoto(); },
@@ -613,19 +651,41 @@ window.loveevo = {
     loadData,
     commitData,
     getPhotoBytes,
+    async photoDigest(bytes) {
+        return crypto.subtle ? new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)) : null;
+    },
     getPhotoDataUrl,
     getStorageUsage,
+    async inspectPhotos() {
+        const db = await openDatabase();
+        const tx = db.transaction(['meta', 'photos']);
+        const [data, keys] = await Promise.all([
+            requestResult(tx.objectStore('meta').get(META_KEY)),
+            requestResult(tx.objectStore('photos').getAllKeys())
+        ]);
+        const unused = new Set(keys);
+        let missing = 0;
+        for (const event of data?.events ?? [])
+            for (const photo of event.photos ?? []) if (!unused.delete(photo.id)) missing++;
+        return '缺失或重复引用 ' + missing + ' 张 · 未关联 ' + unused.size + ' 张。未删除任何文件。';
+    },
     getLayout,
     saveLayout,
     compressImage,
     downloadFile,
+    async downloadPhotos(reference, revision) {
+        const bytes = await reference.arrayBuffer();
+        const current = await loadData();
+        if (current.revision !== revision || current.preferences.privacyMode) throw Error('相册已变更');
+        downloadFile(bytes, 'loveevo-photos.zip', 'application/zip');
+    },
     protectBackup,
     async backupTime(timestamp) {
         const db = await openDatabase();
         const tx = db.transaction('meta', timestamp ? 'readwrite' : 'readonly');
         const meta = tx.objectStore('meta');
-        if (!timestamp) return (await requestResult(meta.get('last-export'))) ?? null;
-        meta.put(timestamp, 'last-export');
+        if (!timestamp) return (await requestResult(meta.get('confirmed-export'))) ?? null;
+        meta.put(timestamp, 'confirmed-export');
         await transactionDone(tx);
         return timestamp;
     },

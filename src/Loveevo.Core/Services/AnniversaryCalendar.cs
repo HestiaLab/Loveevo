@@ -28,7 +28,7 @@ public static class AnniversaryCalendar
         {
             var elapsed = today.DayNumber - start.DayNumber;
             var nextThousand = (elapsed / 1000 + 1) * 1000;
-            foreach (var day in new[] { 100, 520, 1000, 1314, nextThousand }.Distinct().Order().Where(d => d > elapsed).Take(2))
+            foreach (var day in new[] { 100, 520, 1000, 1314, nextThousand, nextThousand + 1000 }.Distinct().Order().Where(d => d > elapsed).Take(2))
             {
                 if (day - 1 <= DateOnly.MaxValue.DayNumber - start.DayNumber)
                     dates.Add(new($"在一起第 {day} 天", start, start.AddDays(day - 1), null) { Milestone = day });

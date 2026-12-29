@@ -6,6 +6,7 @@
 
 <div class="lv-timeline @(State.Data.Preferences.PrivacyMode ? "privacy-on" : "")">
     <header class="lv-timeline-hero @(_visibleCount > 0 ? "has-memories" : "")">
+        @if (!State.Data.Preferences.PrivacyMode) { <BookImages Book="Book" /> }
         <div class="lv-hero-glow"></div>
         <div class="lv-timeline-hero-content">
             <span class="lv-eyebrow">@StoryHeading</span>
@@ -16,9 +17,11 @@
             }
             else
             {
-                @if (_visibleCount == 0) { <h1>把每一个心动，<br />留在时间里。</h1> }
+                @if (Book.Name.Length > 0) { <h1>@Book.Name</h1> }
+                else if (_visibleCount == 0) { <h1>把每一个心动，<br />留在时间里。</h1> }
                 else { <h1>一起走过的时光</h1> }
-                if (State.Data.Profile.StartDate is not null)
+                @if (Book.Message.Length > 0) { <p>@Book.Message</p> }
+                @if (State.Data.Profile.StartDate is not null)
                 {
                     var days = Math.Max(0, State.Today.DayNumber - State.Data.Profile.StartDate.Value.DayNumber + 1);
                     <p class="lv-days-together">在一起第 <strong>@days</strong> 天</p>
@@ -46,7 +49,11 @@
     }
     else
     {
-        @if (ShowDrafts) { <DraftShelf /> }
+        @if (ShowDrafts)
+        {
+            <MemoryMoments Matches="_events" OnOpen="OnOpen" />
+            <DraftShelf />
+        }
         <div class="lv-timeline-toolbar">
             <div>
                 <h2>我们的时间线</h2>
@@ -66,8 +73,7 @@
             {
                 <label class="lv-search">
                     <Icon Name="search" Size="17" />
-                    <input type="search" placeholder="搜索标题、回忆或地点" aria-label="搜索回忆" maxlength="200"
-                           @bind="Filters.Search" @bind:event="oninput" @bind:after="Filters.NotifyChanged" />
+                    <MemorySearch />
                 </label>
             }
             <div class="lv-toolbar-actions">
@@ -137,8 +143,15 @@
             else
             {
                 <div class="lv-timeline-list">
-                    @foreach (var item in _events)
+                    @{ string? previous = null; }
+                    @foreach (var item in _events.Take(Filters.TimelineLimit))
                     {
+                        var group = item.IsPinned ? "置顶回忆" : item.OccurredOn.ToString("yyyy 年 M 月");
+                        if (group != previous)
+                        {
+                            previous = group;
+                            <div class="lv-divider">@group</div>
+                        }
                         var stage = State.Data.Stages.FirstOrDefault(candidate => candidate.Id == item.StageId);
                         var cover = item.Photos.OrderBy(photo => photo.SortOrder).FirstOrDefault(photo => photo.IsCover)
                             ?? item.Photos.OrderBy(photo => photo.SortOrder).FirstOrDefault();
@@ -190,6 +203,10 @@
                             </div>
                         </div>
                     }
+                    @if (_events.Count > Filters.TimelineLimit)
+                    {
+                        <button class="lv-button ghost" @onclick="() => Filters.TimelineLimit += 36">继续浏览 · 还有 @(_events.Count - Filters.TimelineLimit) 条</button>
+                    }
                 </div>
             }
         </div>
@@ -218,6 +235,7 @@
     private int _photoCount;
     private IReadOnlyList<RelationshipEvent> _events = [];
 
+    private BookStyle Book => State.Data.Preferences.Book;
     private string StoryHeading
     {
         get
@@ -264,7 +282,7 @@
 
     private void Rebuild()
     {
-        var visible = State.VisibleEvents;
+        var visible = State.Data.Events.Where(e => e.DeletedAt is null).ToList();
         _visibleCount = visible.Count;
         _photoCount = visible.Sum(item => item.Photos.Count);
         if (State.Data.Preferences.PrivacyMode)
@@ -283,9 +301,13 @@
         _months = (ascending ? months.OrderBy(group => group.Key) : months.OrderByDescending(group => group.Key))
             .ToDictionary(group => group.Key, group => group.Count());
         var query = matches.Where(Filters.MatchesDate);
-        _events = (ascending
-            ? query.OrderBy(item => item.OccurredOn).ThenBy(item => item.CreatedAt)
-            : query.OrderByDescending(item => item.OccurredOn).ThenByDescending(item => item.CreatedAt)).OrderByDescending(item => item.IsPinned).ToList();
+        var pinned = query.OrderByDescending(item => item.IsPinned);
+        var ordered = (ascending
+            ? pinned.ThenBy(item => item.OccurredOn).ThenBy(item => item.CreatedAt)
+            : pinned.ThenByDescending(item => item.OccurredOn).ThenByDescending(item => item.CreatedAt)).ToList();
+        _events = ordered;
+        if (Filters.FocusEventId is { } focus)
+            Filters.TimelineLimit = Math.Max(Filters.TimelineLimit, ordered.FindIndex(e => e.Id == focus) + 1);
         if (_events.Count == 0) _selecting = false;
         if (_selected.Count == 0) return;
         var shown = _events.Select(e => e.Id).ToHashSet();

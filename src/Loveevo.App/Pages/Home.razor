@@ -1,5 +1,6 @@
 ﻿@page "/"
 @page "/album"
+@page "/year"
 @page "/anniversaries"
 @using Microsoft.Extensions.Localization
 @using Loveevo.App.Localization
@@ -10,7 +11,7 @@
 @inject NavigationManager Navigation
 @implements IDisposable
 
-<PageTitle>Loveevo · @(Section switch { "album" => "相册", "anniversaries" => "纪念日", _ => "我们的关系纪念册" })</PageTitle>
+<PageTitle>Loveevo · @(Section switch { "year" => "年度报告", "album" => "相册", "anniversaries" => "纪念日", _ => "我们的关系纪念册" })</PageTitle>
 
 @if (!State.Data.Preferences.OnboardingCompleted)
 {
@@ -25,7 +26,12 @@ else
         <button type="button" class="lv-icon-button" title="@(State.Data.Preferences.PrivacyMode ? "退出隐私模式" : "开启隐私模式")" aria-label="@Text["PrivacyToggle"]" @onclick="TogglePrivacyAsync"><Icon Name="@(State.Data.Preferences.PrivacyMode ? "eye-off" : "lock")" Size="18" /></button>
     </header>
 
-    @if (Section == "album")
+    @if (Section == "year")
+    {
+        @if (State.Data.Preferences.PrivacyMode) { <PrivacyNotice Title="年度报告已隐藏" /> }
+        else { <YearBook OnOpen="OpenEvent" /> }
+    }
+    else if (Section == "album")
     {
         <Album Data="State.Data" OnOpen="OpenEvent" OnNew="NewEvent" />
     }
@@ -90,7 +96,7 @@ else
         Filters.ReturnSection = Section;
         Filters.ReturnId = eventId;
         Filters.ReturnTop = await JS.InvokeAsync<double>("loveevo.pageOffset");
-        var source = Section is "album" or "anniversaries" ? $"&from={Section}" : "";
+        var source = Section is "album" or "anniversaries" or "year" ? $"&from={Section}" : "";
         Navigation.NavigateTo($"workspace?event={Uri.EscapeDataString(eventId)}{source}");
     }
     private void SelectStage(string? stageId)

@@ -7,6 +7,7 @@
 @inject TimelineFilterState Filters
 @inject BrowserStore Store
 @inject DialogService Dialogs
+@inject EditorDirtyRegistry Editors
 @inject IStringLocalizer<LoveevoStrings> Text
 @inject IJSRuntime JS
 
@@ -16,6 +17,13 @@
 }
 else
 {
+    @if (!State.Data.Preferences.PrivacyMode && State.Data.Preferences.Book is { Accent: not "#a94368" } book && book.Valid())
+    {
+        <style>
+            :root { --book: @book.Accent; }
+            #app { --accent: color-mix(in srgb, var(--book) 32%, var(--text)); --accent-strong: var(--accent); --accent-soft: color-mix(in srgb, var(--book) 12%, var(--surface-solid)); }
+        </style>
+    }
     @Body
 }
 
@@ -27,6 +35,7 @@ else
 }
 
 @code {
+    private Timer? _clock;
     private bool _updateReady;
     private string? _appliedTheme;
     private IJSObjectReference? _themeModule;
@@ -38,6 +47,7 @@ else
         await State.InitializeAsync();
         await Store.StartListeningAsync();
         State.Changed += OnStateChanged;
+        _clock = new Timer(_ => InvokeAsync(State.RefreshDay), null, 15000, 15000);
         _pwaModule = await JS.InvokeAsync<IJSObjectReference>("getLoveevoPwa");
         _themeModule = await JS.InvokeAsync<IJSObjectReference>("getLoveevo");
         await ApplyThemeAsync();
@@ -64,6 +74,7 @@ else
             Filters.AlbumMonth = "";
             Filters.AlbumDuplicates = Filters.PanelOpen = false;
             Filters.AlbumLimit = 24;
+            Filters.AlbumYear = 0;
             Filters.FocusEventId = null;
             Filters.Clear();
         }
@@ -77,11 +88,13 @@ else
 
     private async Task ApplyUpdateAsync()
     {
-        if (_pwaModule is not null) await _pwaModule.InvokeVoidAsync("applyUpdate");
+        if (_pwaModule is not null && await Editors.CanLeaveAsync(CancellationToken.None))
+            await _pwaModule.InvokeVoidAsync("applyUpdate");
     }
 
     public async ValueTask DisposeAsync()
     {
+        _clock?.Dispose();
         State.Changed -= OnStateChanged;
         _pwaCallback?.Dispose();
         if (_themeModule is not null) await _themeModule.DisposeAsync();

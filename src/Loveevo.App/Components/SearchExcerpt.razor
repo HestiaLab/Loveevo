@@ -1,0 +1,36 @@
+@if (_match < 0)
+{
+    @(_excerpt)
+}
+else
+{
+    @(_excerpt[.._match])<mark>@(_excerpt.Substring(_match, _length))</mark>@(_excerpt[(_match + _length)..])
+}
+
+@code {
+    [Parameter, EditorRequired] public string Text { get; set; } = "";
+    [Parameter] public string Search { get; set; } = "";
+    [Parameter] public int Limit { get; set; }
+
+    private string _excerpt = "";
+    private int _match;
+    private int _length;
+
+    protected override void OnParametersSet()
+    {
+        var query = Search.Trim();
+        _length = query.Length;
+        _match = _length == 0 ? -1 : Text.IndexOf(query, StringComparison.OrdinalIgnoreCase);
+        _excerpt = Text;
+        if (Limit <= 0 || Text.Length <= Limit) return;
+
+        // Keep context on both sides of the first match, including long phrases.
+        var size = Math.Min(Text.Length, Math.Max(Limit, _length + 24));
+        var start = Math.Clamp(_match - (size - _length) / 2, 0, Text.Length - size);
+        var end = start + size;
+        if (start > 0 && char.IsLowSurrogate(Text[start])) start--;
+        if (end < Text.Length && char.IsLowSurrogate(Text[end])) end++;
+        _excerpt = (start > 0 ? "…" : "") + Text[start..end] + (end < Text.Length ? "…" : "");
+        if (_match >= 0 && start > 0) _match -= start - 1;
+    }
+}

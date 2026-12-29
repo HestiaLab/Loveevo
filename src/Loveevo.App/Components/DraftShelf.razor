@@ -1,0 +1,96 @@
+@inject BrowserStore Store
+@inject IJSRuntime JS
+@inject MemoryDrafts Drafts
+@inject LoveevoState State
+@inject DialogService Dialogs
+@implements IDisposable
+
+@if (!State.Data.Preferences.PrivacyMode && !_dismissed && NeedsBackup)
+{
+    <aside class="lv-backup-hint">
+        <Icon Name="download" Size="16" />
+        <span>最近有回忆更新，记得保存一份本机备份。</span>
+        <a href="workspace?settings=1">前往备份</a>
+        <button type="button" aria-label="稍后再提醒" class="lv-icon-button" @onclick="() => _dismissed = true"><Icon Name="close" Size="16" /></button>
+    </aside>
+}
+@if (!State.Data.Preferences.PrivacyMode && (_drafts.Length > 0 || _notice is not null))
+{
+    <section class="lv-drafts" aria-label="本机草稿">
+        <header><Icon Name="edit" Size="17" /><h2>继续上次记录</h2><span>本机草稿 · @_drafts.Length</span></header>
+        @if (_notice is not null) { <p role="status">@_notice</p> }
+        @foreach (var draft in _drafts.Take(_limit))
+        {
+            <div @key="draft.Id" class="lv-draft-row">
+                <div>
+                    <strong>@(string.IsNullOrWhiteSpace(draft.Title) ? "未命名的回忆" : draft.Title)</strong>
+                    <small>@draft.SavedAt.ToLocalTime().ToString("yyyy/M/d HH:mm") · @draft.PhotoCount 张照片</small>
+                </div>
+                <a class="lv-button ghost small" href="@($"workspace?new=1&draft={draft.Id}")">继续编辑</a>
+                <button type="button" class="lv-icon-button" aria-label="删除草稿 @draft.Title" @onclick="() => DiscardAsync(draft)"><Icon Name="trash" Size="16" /></button>
+            </div>
+        }
+        @if (_limit < _drafts.Length)
+        {
+            <button type="button" class="lv-text-action" @onclick="() => _limit += 5">更多草稿</button>
+        }
+    </section>
+}
+
+@code {
+    private DraftSummary[] _drafts = [];
+    private int _limit = 3;
+    private int _request;
+    private bool _dismissed;
+    private DateTimeOffset? _lastExport;
+    private bool NeedsBackup
+    {
+        get
+        {
+            var changed = State.Data.Events.Where(e => _lastExport is null || e.UpdatedAt > _lastExport).ToList();
+            if (changed.Count == 0) return false;
+            return changed.Count >= 5 || DateTimeOffset.UtcNow - (_lastExport ?? changed.Min(e => e.CreatedAt)) >= TimeSpan.FromDays(7);
+        }
+    }
+    private string? _notice;
+
+    protected override async Task OnInitializedAsync()
+    {
+        State.Changed += Refresh;
+        Store.DraftsChanged += Refresh;
+        await LoadAsync();
+    }
+
+    private void Refresh() => _ = InvokeAsync(async () => { await LoadAsync(); StateHasChanged(); });
+
+    private async Task LoadAsync()
+    {
+        var request = ++_request;
+        try
+        {
+            var items = await Drafts.ListAsync();
+            var last = await JS.InvokeAsync<DateTimeOffset?>("loveevo.backupTime");
+            if (request == _request) _lastExport = last;
+            if (request == _request) _drafts = items.OrderByDescending(d => d.SavedAt).ToArray();
+        }
+        catch (JSException) { _notice = "本机草稿暂时无法读取。"; }
+    }
+
+    private async Task DiscardAsync(DraftSummary draft)
+    {
+        if (!await Dialogs.ConfirmAsync("删除草稿", "草稿不会进入回收站。已保存的回忆不受影响。", "删除草稿", true)) return;
+        try
+        {
+            _notice = await Drafts.DiscardAsync(draft.Id, draft.Version) ? null : "草稿已更新，请重新核对。";
+            await LoadAsync();
+        }
+        catch (JSException) { _notice = "无法删除草稿，请稍后再试。"; }
+    }
+
+    public void Dispose()
+    {
+        _request++;
+        State.Changed -= Refresh;
+        Store.DraftsChanged -= Refresh;
+    }
+}

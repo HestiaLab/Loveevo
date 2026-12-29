@@ -4,7 +4,11 @@
 @implements IDisposable
 
 <article class="lv-event-detail">
-    @if (_item is null)
+    @if (State.Data.Preferences.PrivacyMode)
+    {
+        <div class="lv-empty-state"><Icon Name="lock" Size="32" /><h1>回忆已隐藏</h1><p>退出隐私模式后可查看与编辑。</p></div>
+    }
+    else if (_item is null)
     {
         <div class="lv-empty-state">
             <Icon Name="heart" Size="34" />
@@ -18,7 +22,7 @@
         <header class="lv-detail-hero">
             <div class="lv-detail-hero-copy">
                 <span class="lv-eyebrow">@_item.OccurredOn.ToString("yyyy 年 M 月 d 日")</span>
-                <h1>@(State.Data.Preferences.PrivacyMode ? "回忆已隐藏" : _item.Title)</h1>
+                <h1>@_item.Title</h1>
                 <div class="lv-detail-meta">
                     @if (stage is not null)
                     {
@@ -26,16 +30,17 @@
                     }
                     @if (!string.IsNullOrWhiteSpace(_item.Location))
                     {
-                        <span>@(State.Data.Preferences.PrivacyMode ? "地点已隐藏" : _item.Location)</span>
+                        <span>@_item.Location</span>
                     }
                 </div>
             </div>
             <div class="lv-detail-actions">
-                <button type="button" class="lv-button ghost" disabled="@State.Data.Preferences.PrivacyMode" @onclick="OnEdit"><Icon Name="edit" Size="16" /> 编辑</button>
+                <button type="button" class="lv-button ghost" @onclick="OnEdit"><Icon Name="edit" Size="16" /> 编辑</button>
                 <button type="button" class="lv-button ghost danger" @onclick="DeleteAsync"><Icon Name="trash" Size="16" /> 删除</button>
             </div>
         </header>
 
+        @if (_error is not null) { <p class="lv-alert error" role="alert">@_error</p> }
         @if (_item.Photos.Count > 0)
         {
             <PhotoGallery Photos="@_item.Photos" />
@@ -43,10 +48,10 @@
 
         <section class="lv-detail-story">
             <h2>这一刻</h2>
-            <p>@(State.Data.Preferences.PrivacyMode ? "隐私模式已隐藏这段回忆。" : _item.Story)</p>
+            <p>@_item.Story</p>
         </section>
 
-        @if (!State.Data.Preferences.PrivacyMode && _item.MoodTags.Count > 0)
+        @if (_item.MoodTags.Count > 0)
         {
             <section class="lv-detail-moods">
                 <h2>当天的心情</h2>
@@ -82,13 +87,18 @@
         InvokeAsync(StateHasChanged);
     }
 
+    private string? _error;
     private async Task DeleteAsync()
     {
-        if (_item is null) return;
-        var label = State.Data.Preferences.PrivacyMode ? "这条回忆" : _item.Title;
-        var confirmed = await Dialogs.ConfirmAsync("移到回收站", $"确定删除“{label}”吗？之后可以从回收站恢复。", "移到回收站", destructive: true);
-        if (!confirmed) return;
-        await State.MoveToTrashAsync(_item.Id);
-        await OnDeleted.InvokeAsync();
+        var item = _item;
+        if (item is null || State.Data.Preferences.PrivacyMode) return;
+        var confirmed = await Dialogs.ConfirmAsync("移到回收站", $"确定删除“{item.Title}”吗？之后可以从回收站恢复。", "移到回收站", destructive: true);
+        if (!confirmed || State.Data.Preferences.PrivacyMode) return;
+        try
+        {
+            await State.MoveToTrashAsync(item.Id, item.UpdatedAt);
+            await OnDeleted.InvokeAsync();
+        }
+        catch (InvalidOperationException ex) { _error = ex.Message; await State.ReloadAsync(); }
     }
 }

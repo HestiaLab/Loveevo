@@ -11,7 +11,7 @@ public sealed class ImageService(IJSRuntime js)
         "image/jpeg", "image/png", "image/webp", "image/gif"
     };
 
-    public async Task<PhotoUpload> CompressAsync(string fileName, string contentType, byte[] data)
+    public async Task<PhotoUpload> CompressAsync(string fileName, string contentType, byte[] data, int maxDimension = 1600)
     {
         if (!AllowedContentTypes.Contains(contentType))
             throw new InvalidOperationException("仅支持 JPEG、PNG、WebP 和 GIF 图片。");
@@ -19,7 +19,7 @@ public sealed class ImageService(IJSRuntime js)
             throw new InvalidOperationException("单张照片不能超过 10MB。");
 
         var module = await GetModuleAsync();
-        var result = await module.InvokeAsync<CompressedImage>("compressImage", Convert.ToBase64String(data), contentType, 1600);
+        var result = await module.InvokeAsync<CompressedImage>("compressImage", Convert.ToBase64String(data), contentType, maxDimension);
         return new PhotoUpload(
             Path.GetFileName(fileName),
             result.ContentType,

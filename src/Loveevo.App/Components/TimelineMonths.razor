@@ -1,0 +1,57 @@
+@inject TimelineFilterState Filters
+
+<nav class="lv-months" aria-label="按月份浏览回忆">
+    <div class="lv-month-heading"><Icon Name="calendar" Size="17" /> 按月回顾</div>
+    <div class="lv-month-links">
+        <button type="button" aria-pressed="@(!Filters.HasDates ? "true" : "false")" @onclick="() => Filters.SelectMonth(null)">
+            全部月份 <span>@Months.Values.Sum()</span>
+        </button>
+        @foreach (var year in Months.GroupBy(pair => pair.Key.Year))
+        {
+            <button type="button" class="lv-archive-year" aria-label="查看 @year.Key 年全年" @onclick="() => SelectYear(year.Key)">@year.Key 年 <span>全年</span></button>
+            @foreach (var (month, count) in year)
+            {
+                <button type="button" aria-label="@($"{month:yyyy 年 M 月}，{count} 条回忆")"
+                        aria-pressed="@(Filters.SelectedMonth == month ? "true" : "false")" @onclick="() => Filters.SelectMonth(month)">
+                    @month.Month 月 <span>@count</span>
+                </button>
+            }
+        }
+    </div>
+    <select class="lv-month-select" aria-label="回忆月份" value="@Selected" @onchange="ChangeMonth">
+        <option value="">全部月份 · @Months.Values.Sum() 条</option>
+        @if (Selected == "custom")
+        {
+            <option value="custom" disabled>指定日期范围</option>
+        }
+        @foreach (var year in Months.Keys.Select(m => m.Year).Distinct())
+        {
+            <option value="@($"year-{year}")">@year 年全年</option>
+        }
+        @foreach (var (month, count) in Months)
+        {
+            <option value="@month.ToString("yyyy-MM-dd")">@month.ToString("yyyy 年 M 月") · @count 条</option>
+        }
+    </select>
+</nav>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyDictionary<DateOnly, int> Months { get; set; } = null!;
+    private string Selected => Filters.From is { Month: 1, Day: 1 } first && Filters.To == new DateOnly(first.Year, 12, 31)
+        && Months.Keys.Any(m => m.Year == first.Year) ? $"year-{first.Year}" : Filters.SelectedMonth is { } month && Months.ContainsKey(month)
+        ? month.ToString("yyyy-MM-dd") : Filters.HasDates ? "custom" : "";
+
+    private void SelectYear(int year)
+    {
+        Filters.From = new(year, 1, 1);
+        Filters.To = new(year, 12, 31);
+        Filters.NotifyChanged();
+    }
+
+    private void ChangeMonth(ChangeEventArgs args)
+    {
+        var value = args.Value?.ToString() ?? "";
+        if (value.StartsWith("year-") && int.TryParse(value[5..], out var year)) SelectYear(year);
+        else Filters.SelectMonth(DateOnly.TryParse(value, out var month) ? month : null);
+    }
+}

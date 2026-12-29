@@ -9,6 +9,7 @@ public sealed class FakeStore : ILoveevoStore
     private LoveevoData _data = new();
     private readonly Dictionary<string, byte[]> _photos = new(StringComparer.Ordinal);
     private string? _layout;
+    public Action<LoveevoData>? BeforeNextCommit { get; set; }
     public int CommitCount { get; private set; }
 
     public Task<LoveevoData> LoadAsync(CancellationToken cancellationToken = default) =>
@@ -21,8 +22,16 @@ public sealed class FakeStore : ILoveevoStore
         bool replaceAll = false,
         long? expectedRevision = null,
         string? layoutToSave = null,
+        DraftCheckpoint? draft = null,
+        DraftRestore? restore = null,
         CancellationToken cancellationToken = default)
     {
+        if (BeforeNextCommit is { } concurrentWrite)
+        {
+            BeforeNextCommit = null;
+            concurrentWrite(_data);
+            _data.Revision++;
+        }
         if (expectedRevision is not null && expectedRevision != _data.Revision)
             throw new ConcurrencyConflictException();
         if (replaceAll)
@@ -31,8 +40,8 @@ public sealed class FakeStore : ILoveevoStore
             _layout = null;
         }
         if (layoutToSave is not null) _layout = layoutToSave;
+        data.Revision = _data.Revision + 1;
         _data = Clone(data);
-        _data.Revision = (expectedRevision ?? _data.Revision) + 1;
         foreach (var item in photosToPut ?? []) _photos[item.Photo.Id] = item.Data.ToArray();
         foreach (var id in photosToDelete ?? []) _photos.Remove(id);
         CommitCount += 1;
@@ -49,14 +58,6 @@ public sealed class FakeStore : ILoveevoStore
     public Task SaveLayoutAsync(string xml, CancellationToken cancellationToken = default)
     {
         _layout = xml;
-        return Task.CompletedTask;
-    }
-
-    public Task ClearAsync(CancellationToken cancellationToken = default)
-    {
-        _data = new LoveevoData();
-        _photos.Clear();
-        _layout = null;
         return Task.CompletedTask;
     }
 

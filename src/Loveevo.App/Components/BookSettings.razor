@@ -1,0 +1,81 @@
+@inject LoveevoState State
+@inject ImageService Images
+
+<details class="lv-settings-section">
+    <summary>纪念册个性化</summary>
+    <div class="lv-book-preview" style="background-color:@_book.Accent">
+        <BookImages Book="_book" />
+        <strong>@(_book.Name.Length == 0 ? "一起走过的时光" : _book.Name)</strong>
+        <p>@_book.Message</p>
+    </div>
+    <label class="lv-field">纪念册名称<input maxlength="32" @bind="_book.Name" @bind:event="oninput" /></label>
+    <label class="lv-field">首页寄语<input maxlength="120" @bind="_book.Message" @bind:event="oninput" /></label>
+    @foreach (var slot in new[] { "我的头像", "对方头像", "首页封面" })
+    {
+        <label class="lv-field">@slot<InputFile accept="image/png,image/jpeg,image/webp" disabled="@_busy" OnChange="e => Choose(e.File, slot)" /></label>
+    }
+    @if (_book.Cover != "")
+    {
+        <label class="lv-field">水平位置<input type="range" @bind="_book.X" @bind:event="oninput" /></label>
+        <label class="lv-field">垂直位置<input type="range" @bind="_book.Y" @bind:event="oninput" /></label>
+        <label class="lv-field">裁剪缩放<input type="range" min="100" max="250" @bind="_book.Zoom" @bind:event="oninput" /></label>
+        <button class="lv-text-action" @onclick='() => _book.Cover = ""'>恢复默认封面</button>
+    }
+    <label class="lv-field">自定义主题色<input type="color" @bind="_book.Accent" @bind:event="oninput" /></label>
+    <div class="lv-inline-options">
+        @foreach (var tone in new[] { ("蔷薇", "#a94368"), ("松林", "#167468"), ("丁香", "#75549c") })
+        {
+            <button class="lv-button ghost small" @onclick="() => _book.Accent = tone.Item2">@tone.Item1</button>
+        }
+    </div>
+    <div class="lv-inline-options">
+        <button class="lv-button primary" disabled="@_busy" @onclick="Save">保存个性化</button>
+        <button class="lv-text-action" disabled="@_busy" @onclick="() => _book = new()">恢复默认设置</button>
+        <button class="lv-text-action" disabled="@_busy" @onclick="Reload">重新载入</button>
+    </div>
+    <p role="status">@_message</p>
+</details>
+
+@code {
+    private BookStyle _book = new(), _original = new();
+    private string? _message;
+    private bool _busy;
+
+    protected override void OnParametersSet()
+    {
+        if (_book == _original) Reload();
+    }
+
+    private void Reload()
+    {
+        _original = State.Data.Preferences.Book;
+        _book = _original with { };
+    }
+
+    private async Task Choose(IBrowserFile file, string slot)
+    {
+        _busy = true;
+        try
+        {
+            await using var input = file.OpenReadStream(10 * 1024 * 1024);
+            var bytes = new byte[file.Size];
+            await input.ReadExactlyAsync(bytes);
+            var image = await Images.CompressAsync(file.Name, file.ContentType, bytes, slot == "首页封面" ? 1600 : 200);
+            var value = Convert.ToBase64String(image.Data);
+            if (slot == "首页封面") _book.Cover = value;
+            else if (slot == "我的头像") _book.First = value;
+            else _book.Second = value;
+            _message = "预览中，保存后生效。";
+        }
+        catch (Exception) { _message = "无法读取，请选择 10 MB 以内的图片。"; }
+        finally { _busy = false; }
+    }
+
+    private async Task Save()
+    {
+        _busy = true;
+        try { await State.SaveBookAsync(_book, _original); Reload(); _message = "个性化已保存。"; }
+        catch (Exception ex) { _message = ex.Message; }
+        finally { _busy = false; }
+    }
+}

@@ -96,6 +96,66 @@ public sealed class BackupServiceTests
     }
 
     [Fact]
+    public async Task MergePreservesLocalPhotosTrashProfileAndLayout()
+    {
+        var store = new FakeStore();
+        var state = new Loveevo.App.Services.LoveevoState(store);
+        await state.InitializeAsync();
+        var item = new RelationshipEvent { StageId = "preset-meet", OccurredOn = state.Today, Title = "First" };
+        await state.SaveEventAsync(item, [new PhotoUpload("original", "image/webp", [1], 1, 1, 1, "hash")]);
+        await store.SaveLayoutAsync("<old />");
+        var service = new BackupService(store);
+        var backup = await service.ExportAsync();
+
+        var local = await store.LoadAsync();
+        var photo = Assert.Single(local.Events.Single().Photos);
+        local.Profile.PartnerOneName = "Local";
+        local.Preferences.PrivacyMode = true;
+        local.Events.Single().Title = "Changed";
+        local.Events.Single().DeletedAt = DateTimeOffset.UtcNow;
+        await store.CommitAsync(local, [new PhotoWrite(photo, [2])], layoutToSave: "<local />");
+
+        var result = await service.ImportAsync(backup.Data, replaceAll: false);
+        Assert.Equal(1, result.SkippedEventCount);
+        Assert.Equal(0, result.PhotoCount);
+        var after = await store.LoadAsync();
+        Assert.Equal("Local", after.Profile.PartnerOneName);
+        Assert.True(after.Preferences.PrivacyMode);
+        Assert.Equal("Changed", after.Events.Single().Title);
+        Assert.NotNull(after.Events.Single().DeletedAt);
+        Assert.Equal(new byte[] { 2 }, await store.GetPhotoBytesAsync(photo.Id));
+        Assert.Equal("<local />", await store.GetLayoutAsync());
+    }
+
+    [Fact]
+    public async Task MergeRechecksConflictsOnRetry()
+    {
+        var source = new FakeStore();
+        var item = new RelationshipEvent { StageId = "preset-meet", OccurredOn = DateOnly.FromDateTime(DateTime.Today), Title = "Old" };
+        await source.CommitAsync(new LoveevoData { Events = [item] });
+        var backup = await new BackupService(source).ExportAsync();
+        var target = new FakeStore
+        {
+            BeforeNextCommit = data => data.Events.Add(new RelationshipEvent
+            {
+                Id = item.Id, StageId = item.StageId, OccurredOn = item.OccurredOn, Title = "Concurrent"
+            })
+        };
+
+        var result = await new BackupService(target).ImportAsync(backup.Data, replaceAll: false);
+        Assert.Equal(0, result.EventCount);
+        Assert.Equal("Concurrent", (await target.LoadAsync()).Events.Single().Title);
+    }
+
+    [Fact]
+    public async Task ExportRejectsLayoutLargerThanImportLimit()
+    {
+        var store = new FakeStore();
+        await store.SaveLayoutAsync(new string('x', 4 * 1024 * 1024 + 1));
+        await Assert.ThrowsAsync<InvalidDataException>(() => new BackupService(store).ExportAsync());
+    }
+
+    [Fact]
     public async Task MergeImportDeduplicatesStableIds()
     {
         var source = new FakeStore();

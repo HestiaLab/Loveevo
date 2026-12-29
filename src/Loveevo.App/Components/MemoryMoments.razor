@@ -1,0 +1,73 @@
+@using Loveevo.Core.Services
+@inject LoveevoState State
+<div class="lv-moments">
+    <a href="year" class="lv-text-action"><Icon Name="chart" Size="16" /> 年度报告</a>
+    @if (Matches.Count > 0)
+    {
+        <button class="lv-text-action" @onclick="Draw"><Icon Name="sparkles" Size="16" /> @(_pick == null ? "重温一刻" : "再抽一次")</button>
+    }
+    @if (_next is not null)
+    {
+        <a href="anniversaries">@_next.Next.ToString("M/d") · @_next.Title</a>
+    }
+    @if (_history is not null)
+    {
+        <button class="lv-text-action" @onclick="() => OnOpen.InvokeAsync(_history.Id)">历史上的今天</button>
+    }
+    @if (_recent is not null)
+    {
+        <button class="lv-text-action" @onclick="() => OnOpen.InvokeAsync(_recent.Id)">最近记录</button>
+    }
+    <a href="workspace?settings=1">个性化设置</a>
+</div>
+@if (_pick is { } memory)
+{
+    <section class="lv-year-intro" aria-live="polite">
+        <small>从当前筛选的 @Matches.Count 条回忆中抽取 · @memory.OccurredOn.ToString("yyyy/M/d")</small>
+        <h2>@memory.Title</h2>
+        <SearchExcerpt Text="@memory.Story" Limit="150" Search="" />
+        <div class="lv-inline-options">
+            <button class="lv-button primary" @onclick="() => OnOpen.InvokeAsync(memory.Id)">查看完整回忆</button>
+            <button class="lv-button ghost" @onclick="Favorite">@(memory.IsFavorite ? "取消收藏" : "收藏")</button>
+            <button class="lv-text-action" @onclick="() => _pick = null">收起</button>
+        </div>
+        @if (_error != null) { <p role="alert">@_error</p> }
+    </section>
+}
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<RelationshipEvent> Matches { get; set; } = [];
+    [Parameter] public EventCallback<string> OnOpen { get; set; }
+    private readonly Queue<string> _last = new();
+    private RelationshipEvent? _pick, _recent, _history;
+    private Anniversary? _next;
+    private string? _error;
+    private (long, DateOnly)? _built;
+
+    protected override void OnParametersSet()
+    {
+        if (_pick != null) _pick = Matches.FirstOrDefault(e => e.Id == _pick.Id);
+        if (_built == (State.Data.Revision, State.Today)) return;
+        _built = (State.Data.Revision, State.Today);
+        _recent = State.Data.Events.Where(e => e.DeletedAt == null).MaxBy(e => e.CreatedAt);
+        _history = AnniversaryCalendar.OnThisDay(State.Data, State.Today).FirstOrDefault();
+        _next = AnniversaryCalendar.Highlights(State.Data, State.Today).FirstOrDefault(d => d.Next >= State.Today);
+    }
+
+    private void Draw()
+    {
+        if (Matches.Count == 0) return;
+        while (_last.Count >= Matches.Count) _last.Dequeue();
+        var pool = Matches.Where(e => !_last.Contains(e.Id)).ToArray();
+        _pick = pool[Random.Shared.Next(pool.Length)];
+        _last.Enqueue(_pick.Id);
+        if (_last.Count > 5) _last.Dequeue();
+        _error = null;
+    }
+
+    private async Task Favorite()
+    {
+        if (_pick is null || State.Data.Preferences.PrivacyMode) return;
+        try { await State.UpdateSelectionAsync([_pick], false, !_pick.IsFavorite); }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+}

@@ -1,15 +1,24 @@
 @page "/workspace"
 @using Microsoft.JSInterop
 @inject LoveevoState State
+@inject EditorDirtyRegistry Editors
+@inject TimelineFilterState Filters
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
-<PageTitle>Loveevo · 工作台</PageTitle>
+<NavigationLock OnBeforeInternalNavigation="CheckNavigationAsync" />
+<PageTitle>Loveevo · @(NewEvent == "1" ? "记录回忆" : "工作台")</PageTitle>
 
 @if (!State.Data.Preferences.OnboardingCompleted)
 {
     <Onboarding OnCompleted="StateHasChanged" />
+}
+else if (NewEvent == "1")
+{
+    <main class="lv-create-page">
+        <EventEditor @key="DraftId" DraftId="@DraftId" NewAnniversary="@(Anniversary == "1")" WorkspaceItemId="timeline-new" OnSaved="RememberSaved" OnRequestClose="ReturnToTimeline" />
+    </main>
 }
 else if (!_compactReady)
 {
@@ -17,7 +26,7 @@ else if (!_compactReady)
 }
 else if (_compact)
 {
-    <MobileApp InitialEventId="@GetQueryParameter("event")" InitialNewEvent="@(GetQueryParameter("new") == "1")" />
+    <MobileApp ShowSettings="@(GetQueryParameter("settings") == "1")" InitialEventId="@GetQueryParameter("event")" Source="@GetQueryParameter("from")" />
 }
 else
 {
@@ -25,6 +34,34 @@ else
 }
 
 @code {
+    [SupplyParameterFromQuery(Name = "new")] private string? NewEvent { get; set; }
+    [SupplyParameterFromQuery(Name = "anniversary")] private string? Anniversary { get; set; }
+    [SupplyParameterFromQuery(Name = "draft")] private string? DraftId { get; set; }
+    private string? _savedId;
+
+    private async Task CheckNavigationAsync(LocationChangingContext context)
+    {
+        if (!await Editors.CanLeaveAsync(context.CancellationToken)) context.PreventNavigation();
+    }
+
+    private void RememberSaved(string id) => _savedId = id;
+
+    private void ReturnToTimeline()
+    {
+        var saved = State.VisibleEvents.FirstOrDefault(item => item.Id == _savedId);
+        if (Anniversary == "1" && (saved is null || saved.IsAnniversary))
+        {
+            Navigation.NavigateTo("anniversaries", replace: true);
+            return;
+        }
+        if (saved is not null)
+        {
+            if (!Filters.Matches(saved)) Filters.Clear();
+            Filters.FocusEventId = saved.Id;
+        }
+        Navigation.NavigateTo("", replace: true);
+    }
+
     private bool _compact;
     private bool _compactReady;
     private IJSObjectReference? _pwaModule;

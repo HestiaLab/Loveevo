@@ -1,0 +1,17 @@
+@if (Book.Cover.Length > 0)
+{
+    <img class="lv-book-cover" src="data:image/webp;base64,@Book.Cover" alt=""
+         style="object-position:@(Book.X)% @(Book.Y)%;transform-origin:@(Book.X)% @(Book.Y)%;scale:@(Book.Zoom)%" />
+}
+@if (Book.First.Length + Book.Second.Length > 0)
+{
+    <div class="lv-portraits">
+        @foreach (var portrait in new[] { Book.First, Book.Second })
+        {
+            @if (portrait.Length > 0) { <img src="data:image/webp;base64,@portrait" alt="" /> }
+        }
+    </div>
+}
+@code {
+    [Parameter, EditorRequired] public BookStyle Book { get; set; } = null!;
+}

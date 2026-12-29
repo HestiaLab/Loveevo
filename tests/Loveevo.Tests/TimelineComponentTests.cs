@@ -18,6 +18,7 @@ public sealed class TimelineComponentTests
         var state = new LoveevoState(store);
         await state.InitializeAsync();
         context.Services.AddSingleton(state);
+        context.Services.AddSingleton<DialogService>();
         context.Services.AddSingleton(new TimelineFilterState());
         context.Services.AddSingleton<IJSRuntime, UnconfiguredJSInterop>();
         context.Services.AddSingleton<BrowserStore>();

@@ -46,31 +46,33 @@ jobs:
         working-directory: tests/Loveevo.Browser
         run: npx playwright install --with-deps chromium
 
-      - name: Publish PWA
-        run: dotnet publish src/Loveevo.App/Loveevo.App.csproj --configuration Release --no-restore --output artifacts/publish
+      - name: Publish PWA for GitHub Pages
+        run: |
+          # Set the base before publishing so the cached index matches its integrity hash.
+          index=src/Loveevo.App/wwwroot/index.html
+          cp "$index" "$RUNNER_TEMP/index.html"
+          trap 'cp "$RUNNER_TEMP/index.html" "$index"' EXIT
+          sed -i 's|<base href="/" />|<base href="/Loveevo/" />|' "$index"
+          dotnet publish src/Loveevo.App/Loveevo.App.csproj --configuration Release --no-restore --output artifacts/publish
+          cp artifacts/publish/wwwroot/index.html artifacts/publish/wwwroot/404.html
+          mkdir -p artifacts/site
+          ln -s ../publish/wwwroot artifacts/site/Loveevo
 
       - name: Run browser, accessibility and offline tests
         working-directory: tests/Loveevo.Browser
         run: |
           dotnet run --project ../../src/Loveevo.App/Loveevo.App.csproj --configuration Release --no-build --urls http://127.0.0.1:5173 > /tmp/loveevo-dev.log 2>&1 &
           DEV_PID=$!
-          python -m http.server 5174 --directory ../../artifacts/publish/wwwroot > /tmp/loveevo-static.log 2>&1 &
+          python -m http.server 5174 --directory ../../artifacts/site > /tmp/loveevo-static.log 2>&1 &
           STATIC_PID=$!
           trap 'kill $DEV_PID $STATIC_PID 2>/dev/null || true' EXIT
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:5173 >/dev/null && curl -fsS http://127.0.0.1:5174 >/dev/null; then
+            if curl -fsS http://127.0.0.1:5173 >/dev/null && curl -fsS http://127.0.0.1:5174/Loveevo/ >/dev/null; then
               break
             fi
             sleep 1
           done
-          npm test
-
-      - name: Configure GitHub Pages subpath
-        if: github.event_name == 'push'
-        run: |
-          sed -i 's|<base href="/" />|<base href="/Loveevo/" />|' artifacts/publish/wwwroot/index.html
-          sed -i 's|const base = "/";|const base = "/Loveevo/";|' artifacts/publish/wwwroot/service-worker.js
-          cp artifacts/publish/wwwroot/index.html artifacts/publish/wwwroot/404.html
+          PUBLISHED_URL=http://127.0.0.1:5174/Loveevo/ npm test
 
       - name: Upload Pages artifact
         if: github.event_name == 'push'
